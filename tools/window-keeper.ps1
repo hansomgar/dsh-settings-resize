@@ -11,11 +11,12 @@
 # It exits as soon as the DSH window is gone, so its lifetime is the app session, not the
 # machine session.
 #
-# Coordinates: the placement is READ with GetWindowPlacement, whose rcNormalPosition is in
-# workspace coordinates (relative to the work-area origin — 69 px here, with the taskbar on the
-# left), and WRITTEN with SetWindowPos, which is in screen coordinates. The work-area origin is
-# therefore added back explicitly on restore. Mixing the two without that conversion is a real
-# bug this went through: it moved the window by exactly the taskbar offset.
+# Coordinates: read and written exclusively through GetWindowPlacement / SetWindowPlacement.
+# Both use the same workspace coordinate space, so a saved placement round-trips exactly and a
+# window on a secondary monitor is restored to that monitor. An earlier version mixed in
+# SetWindowPos (screen coordinates) and converted with the work-area origin of the monitor the
+# window happened to be on — which put a secondary-monitor position on the primary screen, off
+# by that monitor's origin.
 #
 # Why a helper process at all: the DSH window belongs to the Electron process, while plugin
 # code runs in the separate DSH Host process, and no IPC channel exposes window geometry.
@@ -41,6 +42,9 @@ if (-not ('DshWinKeeper' -as [type])) {
 [DllImport("user32.dll")] public static extern bool IsWindow(IntPtr h);
 [DllImport("user32.dll")] public static extern bool SetWindowPos(IntPtr h, IntPtr after, int x, int y, int cx, int cy, uint flags);
 [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr h, out RECT r);
+[DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr h);
+[DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h);
+[DllImport("user32.dll")] public static extern bool BringWindowToTop(IntPtr h);
 [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
 [StructLayout(LayoutKind.Sequential)] public struct POINT { public int X; public int Y; }
 [StructLayout(LayoutKind.Sequential)] public struct RECT { public int Left; public int Top; public int Right; public int Bottom; }
@@ -126,44 +130,73 @@ function Read-SavedPlacement {
   }
 }
 
+function Raise-Window([IntPtr] $handle) {
+  # A window moved by a helper process lands visible but can stay behind the foreground one.
+  # Raising it here is what stops the "click the taskbar icon to make DSH appear" symptom.
+  if (-not [DshWinKeeper]::IsWindowVisible($handle)) {
+    [void][DshWinKeeper]::ShowWindow($handle, $SW_SHOWNORMAL)
+  }
+  [void][DshWinKeeper]::BringWindowToTop($handle)
+  [void][DshWinKeeper]::SetForegroundWindow($handle)
+}
+
 function Apply-Placement([IntPtr] $handle, [object] $saved) {
   if ($null -eq $saved) {
     # First run with no record: maximize, which is what this helper originally did.
     [void][DshWinKeeper]::ShowWindow($handle, $SW_SHOWMAXIMIZED)
+    Raise-Window $handle
     return 'maximized-first-run'
   }
 
-  if ($saved.maximized -eq $true) {
-    # Leave the restored rectangle alone; the user asked for a maximized window.
-    [void][DshWinKeeper]::ShowWindow($handle, $SW_SHOWMAXIMIZED)
-    return 'restored-maximized'
-  }
+  # Build the nested structs locally: assigning through `$wp.rcNormalPosition.Left` writes to a
+  # copy, because RECT is a value type.
+  $normal = New-Object DshWinKeeper+RECT
+  $normal.Left = [int]$saved.x
+  $normal.Top = [int]$saved.y
+  $normal.Right = [int]$saved.x + [int]$saved.w
+  $normal.Bottom = [int]$saved.y + [int]$saved.h
 
-  # Saved values are workspace coordinates; SetWindowPos wants screen coordinates.
-  $work = [System.Windows.Forms.Screen]::FromHandle($handle).WorkingArea
-  $screenX = [int]$work.X + [int]$saved.x
-  $screenY = [int]$work.Y + [int]$saved.y
+  $minPoint = New-Object DshWinKeeper+POINT
+  $maxPoint = New-Object DshWinKeeper+POINT
 
-  # Un-maximize first: SetWindowPos on a maximized window only moves the restored frame.
-  [void][DshWinKeeper]::ShowWindow($handle, $SW_SHOWNORMAL)
-  Start-Sleep -Milliseconds 150
-  $ok = [DshWinKeeper]::SetWindowPos(
-    $handle, [IntPtr]::Zero,
-    $screenX, $screenY, [int]$saved.w, [int]$saved.h,
-    ($SWP_NOZORDER -bor $SWP_NOACTIVATE)
-  )
-  return $(if ($ok) { 'restored' } else { 'apply-failed' })
+  $wp = New-Object DshWinKeeper+WINDOWPLACEMENT
+  $wp.length = [System.Runtime.InteropServices.Marshal]::SizeOf([type][DshWinKeeper+WINDOWPLACEMENT])
+  $wp.flags = 0
+  $wp.showCmd = if ($saved.maximized -eq $true) { $SW_SHOWMAXIMIZED } else { $SW_SHOWNORMAL }
+  $wp.ptMinPosition = $minPoint
+  $wp.ptMaxPosition = $maxPoint
+  $wp.rcNormalPosition = $normal
+
+  # SetWindowPlacement, not SetWindowPos.
+  #
+  # It takes the very same workspace coordinates GetWindowPlacement produced, so no manual
+  # work-area offset is needed — and that offset is exactly what broke restoring onto a second
+  # monitor: the offset was read from the monitor the window happened to be on, not the one the
+  # saved position belonged to.
+  if (-not [DshWinKeeper]::SetWindowPlacement($handle, [ref]$wp)) { return 'apply-failed' }
+
+  Raise-Window $handle
+  return $(if ($saved.maximized -eq $true) { 'restored-maximized' } else { 'restored' })
 }
 
-# --- wait for the window -----------------------------------------------------------
+# --- wait for the window to be SHOWN ------------------------------------------------
+# DSH creates the window hidden and shows it once its content is ready. Restoring a hidden
+# window leaves it visible-but-unraised, or lets DSH's own show() overwrite the placement, so
+# the keeper waits for the visible window before touching it.
 $deadline = (Get-Date).AddSeconds($TimeoutSeconds)
 $proc = $null
 while ((Get-Date) -lt $deadline) {
-  $proc = Get-MainWindow
-  if ($null -ne $proc) { break }
+  $candidate = Get-MainWindow
+  if ($null -ne $candidate -and [DshWinKeeper]::IsWindowVisible([IntPtr]$candidate.MainWindowHandle)) {
+    $proc = $candidate
+    break
+  }
   Start-Sleep -Milliseconds 300
 }
 if ($null -eq $proc) { exit 0 }
+
+# Let the shell finish the frame it is building before moving it.
+Start-Sleep -Milliseconds 250
 
 $handle = [IntPtr]$proc.MainWindowHandle
 $saved = Read-SavedPlacement
