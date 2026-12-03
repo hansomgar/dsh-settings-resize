@@ -1298,27 +1298,9 @@ html {
           state.rightbar === 0 ? t('rightbarHintAuto') : t('rightbarHintApplied', { width: state.rightbar }),
         ),
         // Startup behaviour of the shell window. This is a Host setting, not a dialog property,
-        // because the Host reads it when it starts the window helper.
-        h(
-          'div',
-          { className: 'dsh-settings-resize-modes', role: 'radiogroup', 'aria-label': t('windowModeTitle') },
-          h('div', { className: 'dsh-settings-resize-title' }, t('windowModeTitle')),
-          h('div', { className: 'dsh-settings-resize-desc' }, t('windowModeDesc')),
-          ...WINDOW_MODES.map((mode) =>
-            h(
-              'label',
-              { key: mode, className: 'dsh-settings-resize-mode' },
-              h('input', {
-                type: 'radio',
-                name: 'dsh-settings-resize-window-mode',
-                value: mode,
-                checked: windowMode === mode,
-                onChange: () => changeWindowMode(mode),
-              }),
-              h('span', null, t('windowMode_' + mode)),
-            ),
-          ),
-        ),
+        // because the Host reads it when it starts the window helper. It comes last on purpose:
+        // everything above it belongs to the Settings dialog itself, and the footer above closes
+        // that group.
         notice === ''
           ? null
           : h('div', { className: 'dsh-settings-resize-notice', role: 'status' }, notice),
@@ -1345,6 +1327,26 @@ html {
           ),
         ),
         h('div', { className: 'dsh-settings-resize-desc' }, t('footnote')),
+        h(
+          'div',
+          { className: 'dsh-settings-resize-modes', role: 'radiogroup', 'aria-label': t('windowModeTitle') },
+          h('div', { className: 'dsh-settings-resize-title' }, t('windowModeTitle')),
+          h('div', { className: 'dsh-settings-resize-desc' }, t('windowModeDesc')),
+          ...WINDOW_MODES.map((mode) =>
+            h(
+              'label',
+              { key: mode, className: 'dsh-settings-resize-mode' },
+              h('input', {
+                type: 'radio',
+                name: 'dsh-settings-resize-window-mode',
+                value: mode,
+                checked: windowMode === mode,
+                onChange: () => changeWindowMode(mode),
+              }),
+              h('span', null, t('windowMode_' + mode)),
+            ),
+          ),
+        ),
       )
     }
 

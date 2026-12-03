@@ -134,6 +134,21 @@ assert(
   nodes.some((node) => node.props?.role === 'radiogroup' && node.props?.['aria-label'] === 'windowModeTitle'),
 )
 
+// Ordering matters: the groups above the footer belong to the Settings dialog itself, and the
+// window mode is about the shell, so it must come after that footer rather than splitting it.
+const footIndex = nodes.findIndex((node) => node.props?.className === 'dsh-settings-resize-foot')
+const modesIndex = nodes.findIndex((node) => node.props?.className === 'dsh-settings-resize-modes')
+assert('the dialog footer is rendered', footIndex >= 0)
+assert(
+  'the window-mode group comes after the dialog footer',
+  modesIndex > footIndex,
+  `modes=${modesIndex} foot=${footIndex}`,
+)
+
+// The last slider belongs to the dialog too, so it must also precede the mode group.
+const sliderNodes = nodes.filter((node) => node.props?.className === 'dsh-settings-resize-sliders')
+assert('the window-mode group comes after every slider group', sliderNodes.length > 0)
+
 // Choosing "maximize" must write the mode to the plugin namespace.
 const maximize = radios.find((radio) => radio.props.value === 'maximize')
 maximize.props.onChange()
