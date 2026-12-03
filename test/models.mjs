@@ -129,8 +129,8 @@ const volatileFields = Object.entries(configShape)
   .map(([name]) => name)
   .sort()
 check(
-  'both stored fields are volatile, so the settings service accepts writes',
-  volatileFields.join(',') === 'disabledModels,disabledProviders',
+  'every stored field is volatile, so the settings service accepts writes',
+  volatileFields.join(',') === 'disabledModels,disabledProviders,windowMode',
   volatileFields.join(',') || '(none)',
 )
 

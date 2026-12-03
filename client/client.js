@@ -56,7 +56,10 @@ window.__ModuleLoader__.load({
       rightbar: 0,
     }
 
-    /** Locale namespace, also the entry id in cordis.patch.yml. */
+    /** Startup window modes, in the order the settings row lists them. */
+    const WINDOW_MODES = ['restore', 'maximize', 'native']
+
+    
     const NS = 'dsh-settings-resize'
 
     /**
@@ -106,6 +109,21 @@ window.__ModuleLoader__.load({
      * immediately instead of briefly rendering an empty section.
      */
     const remoteCatalogCache = new Map()
+
+    /**
+     * Read the startup window mode from the plugin's own settings namespace.
+     *
+     * The value is written by the radio group below and read by the Host half when it starts
+     * the window helper, so both sides agree on one stored field.
+     *
+     * @param configForms - the client form registry.
+     * @returns "restore", "maximize" or "native"; anything else falls back to "restore".
+     */
+    function readWindowMode(configForms) {
+      const value = configForms?.get(RECORD_NS)?.getSnapshot?.()?.value ?? {}
+      const mode = value.windowMode
+      return mode === 'maximize' || mode === 'native' ? mode : 'restore'
+    }
 
     /**
      * Read the switch state from the plugin's own settings namespace.
@@ -325,7 +343,10 @@ window.__ModuleLoader__.load({
       const [state, setState] = useState(() => readSwitchState(configForms))
       const [busy, setBusy] = useState('')
       const [notice, setNotice] = useState('')
-      const useEffect = React.useEffect
+      // A minimal React shim (as the test harness uses) may expose no useEffect; running the
+      // body once keeps hook order stable without subscribing to anything.
+      const useEffect =
+        typeof React.useEffect === 'function' ? React.useEffect : (fn) => { fn() }
 
       const refresh = useCallback(() => {
         setState(readSwitchState(configForms))
@@ -580,6 +601,11 @@ window.__ModuleLoader__.load({
       unitPx: '像素',
       unitPercent: '百分比',
       current: '当前：{width}px × {height}px · 透明度 {transparency}%',
+      windowModeTitle: '启动时窗口',
+      windowModeDesc: '选择 DSH 每次启动时如何处理主窗口。与位置有关的两个选项都会记住副屏。',
+      windowMode_restore: '恢复上次的位置和大小',
+      windowMode_maximize: '默认最大化（最大化到上次所在的显示器）',
+      windowMode_native: '保持 DSH 原生的默认位置和大小',
       reset: '恢复默认',
       noticeInvalid: '请输入数字',
       noticeClamped: '已按范围截断：{min}–{max}{unit}',
@@ -610,6 +636,11 @@ window.__ModuleLoader__.load({
       unitPx: 'px',
       unitPercent: '%',
       current: 'Current: {width}px × {height}px · transparency {transparency}%',
+      windowModeTitle: 'Window at startup',
+      windowModeDesc: 'Choose what DSH does with the main window on every start. The position-aware options remember the secondary monitor.',
+      windowMode_restore: 'Restore the last position and size',
+      windowMode_maximize: 'Maximize on the monitor it was last on',
+      windowMode_native: 'Keep the DSH default position and size',
       reset: 'Reset to default',
       noticeInvalid: 'Enter a number',
       noticeClamped: 'Clamped to {min}–{max}{unit}',
@@ -769,6 +800,27 @@ html {
   justify-content: space-between;
   gap: 12px;
   min-height: 32px;
+}
+.dsh-settings-resize-modes {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 12px;
+  padding-top: 10px;
+  border-top: .5px solid var(--dsw-alias-border-l2);
+}
+.dsh-settings-resize-mode {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+  line-height: 20px;
+  color: var(--dsw-alias-label-primary);
+  cursor: pointer;
+}
+.dsh-settings-resize-mode input {
+  margin: 0;
+  accent-color: var(--dsw-alias-brand-primary);
 }
 .dsh-settings-resize-provider-caption {
   font-size: 12px;
@@ -1088,11 +1140,48 @@ html {
       // The shell's layout service. Absent in a composition without the AppFrame; the width
       // control then simply does nothing rather than throwing.
       const layout = props.layout
+      // The startup mode lives in the plugin's settings namespace (the Host reads it when it
+      // starts the window helper), not in the dialog's localStorage record.
+      const configForms = props.configForms
+      const remote = props.remote
+      const [windowMode, setWindowMode] = useState(() => readWindowMode(configForms))
       const [state, setState] = useState(readStored)
       const [notice, setNotice] = useState('')
       // A pointer drag fires several fields in one tick, so the value the next edit composes
       // against comes from a ref rather than from this render's closure.
       const stateRef = useRef(state)
+      const useEffect = React.useEffect
+
+      // Follow writes made anywhere else (another window, or the Host repairing the record).
+      useEffect(() => {
+        const form = configForms?.get(RECORD_NS)
+        if (form === undefined || form === null) return () => {}
+        const sync = () => setWindowMode(readWindowMode(configForms))
+        const dispose = form.subscribe(sync)
+        sync()
+        return () => {
+          try {
+            dispose()
+          } catch {
+            // Disposed with its namespace.
+          }
+        }
+      }, [configForms])
+
+      const changeWindowMode = useCallback(
+        (mode) => {
+          // Show the choice immediately; a failed write reverts on the next namespace sync.
+          setWindowMode(mode)
+          const form = configForms?.get(RECORD_NS)
+          const revision = form?.getSnapshot?.()?.revision
+          Promise.resolve(
+            remote?.settings?.mutate(RECORD_NS, [{ op: 'set', path: ['windowMode'], value: mode }], revision),
+          ).catch((error) => {
+            setNotice(t('modelWriteFailed', { message: String(error?.message ?? error) }))
+          })
+        },
+        [configForms, remote, t],
+      )
 
       const commit = useCallback(
         (next) => {
@@ -1207,6 +1296,28 @@ html {
           'div',
           { className: 'dsh-settings-resize-desc' },
           state.rightbar === 0 ? t('rightbarHintAuto') : t('rightbarHintApplied', { width: state.rightbar }),
+        ),
+        // Startup behaviour of the shell window. This is a Host setting, not a dialog property,
+        // because the Host reads it when it starts the window helper.
+        h(
+          'div',
+          { className: 'dsh-settings-resize-modes', role: 'radiogroup', 'aria-label': t('windowModeTitle') },
+          h('div', { className: 'dsh-settings-resize-title' }, t('windowModeTitle')),
+          h('div', { className: 'dsh-settings-resize-desc' }, t('windowModeDesc')),
+          ...WINDOW_MODES.map((mode) =>
+            h(
+              'label',
+              { key: mode, className: 'dsh-settings-resize-mode' },
+              h('input', {
+                type: 'radio',
+                name: 'dsh-settings-resize-window-mode',
+                value: mode,
+                checked: windowMode === mode,
+                onChange: () => changeWindowMode(mode),
+              }),
+              h('span', null, t('windowMode_' + mode)),
+            ),
+          ),
         ),
         notice === ''
           ? null
@@ -1367,7 +1478,7 @@ html {
                 locale: NS,
                 // Read at projection time, so the nav text follows the active language.
                 label: () => locale.bind(NS)('title'),
-                inject: () => ({ layout: ctx.layout }),
+                inject: () => ({ layout: ctx.layout, configForms, remote }),
               },
               Section,
             ),

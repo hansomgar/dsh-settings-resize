@@ -1,35 +1,41 @@
-# Remember the DSH window's position and size, and restore them on the next start.
+# Remember the DSH window's placement and apply the startup mode the user chose.
 #
-# Started by the dsh-settings-resize plugin when DSH boots (see lib/index.js). It does two
-# things and nothing else:
+# Started by the dsh-settings-resize plugin when DSH boots (see lib/index.js). Three startup
+# modes, picked in Settings → General:
 #
-#   1. Restore: apply the saved placement (position, size, and whether it was maximized).
-#      With no saved placement yet, maximize once — the behaviour this replaced.
-#   2. Record: watch the placement and save it once it settles. It only READS the window; it
-#      never moves or resizes it, so resizing by hand is never fought with.
+#   restore   apply the saved position, size and maximized state (default)
+#   maximize  maximize on the monitor the window was on when it last closed
+#   native    do not touch the window at all
 #
-# It exits as soon as the DSH window is gone, so its lifetime is the app session, not the
-# machine session.
+# In all three modes the placement keeps being recorded while DSH runs, so switching to
+# `restore` later has a fresh record to work from.
+#
+# Recording is read-only: apart from the one restore at startup this helper never moves or
+# resizes the window, so resizing by hand is never fought with. It exits when the window closes,
+# so its lifetime is the app session.
 #
 # Coordinates: read and written exclusively through GetWindowPlacement / SetWindowPlacement.
-# Both use the same workspace coordinate space, so a saved placement round-trips exactly and a
-# window on a secondary monitor is restored to that monitor. An earlier version mixed in
-# SetWindowPos (screen coordinates) and converted with the work-area origin of the monitor the
-# window happened to be on — which put a secondary-monitor position on the primary screen, off
-# by that monitor's origin.
+# Both use the same workspace coordinate space (relative to the primary monitor's work area), so
+# a saved placement round-trips exactly and a window on a secondary monitor returns to that
+# monitor. Mixing in SetWindowPos (screen coordinates) plus a work-area offset taken from the
+# monitor the window happened to be on is what once put a secondary-monitor position on the
+# primary screen.
 #
-# Why a helper process at all: the DSH window belongs to the Electron process, while plugin
-# code runs in the separate DSH Host process, and no IPC channel exposes window geometry.
+# Why a helper process at all: the DSH window belongs to the Electron process, while plugin code
+# runs in the separate DSH Host process, and no IPC channel exposes window geometry.
 #
 # Arguments:
+#   -Mode            restore | maximize | native (default restore)
 #   -TimeoutSeconds  how long to wait for the window to appear (default 60)
 #   -StatePath       where the placement is stored (default under %LOCALAPPDATA%)
+#   -ApplyOnly       apply once and exit; used for verification
 
 param(
+  [ValidateSet('restore', 'maximize', 'native')]
+  [string] $Mode = 'restore',
   [int] $TimeoutSeconds = 60,
-  # Apply the saved placement once and exit; used for verification.
-  [switch] $ApplyOnly,
-  [string] $StatePath = (Join-Path $env:LOCALAPPDATA 'dsh-window-keeper\state.json')
+  [string] $StatePath = (Join-Path $env:LOCALAPPDATA 'dsh-window-keeper\state.json'),
+  [switch] $ApplyOnly
 )
 
 $ErrorActionPreference = 'Stop'
@@ -40,11 +46,10 @@ if (-not ('DshWinKeeper' -as [type])) {
 [DllImport("user32.dll")] public static extern bool SetWindowPlacement(IntPtr h, ref WINDOWPLACEMENT p);
 [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr h, int cmd);
 [DllImport("user32.dll")] public static extern bool IsWindow(IntPtr h);
-[DllImport("user32.dll")] public static extern bool SetWindowPos(IntPtr h, IntPtr after, int x, int y, int cx, int cy, uint flags);
-[DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr h, out RECT r);
 [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr h);
 [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h);
 [DllImport("user32.dll")] public static extern bool BringWindowToTop(IntPtr h);
+[DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr h, out RECT r);
 [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
 [StructLayout(LayoutKind.Sequential)] public struct POINT { public int X; public int Y; }
 [StructLayout(LayoutKind.Sequential)] public struct RECT { public int Left; public int Top; public int Right; public int Bottom; }
@@ -57,18 +62,19 @@ if (-not ('DshWinKeeper' -as [type])) {
 
 [void][DshWinKeeper]::SetProcessDPIAware()
 
-# The work-area origin converts between the two coordinate spaces used below.
+# Workspace coordinates are relative to the primary monitor's work area, so the primary origin
+# converts the WinForms screen rectangles used for monitor detection into that same space.
 if (-not ('System.Windows.Forms.Screen' -as [type])) {
   Add-Type -AssemblyName System.Windows.Forms
 }
 
 $SW_SHOWNORMAL = 1
 $SW_SHOWMAXIMIZED = 3
-$SWP_NOZORDER = 0x0004
-$SWP_NOACTIVATE = 0x0010
 # The main window is ~1280 px wide at minimum; the first-run dialog is 600 px, so a width test
 # tells them apart without depending on a localized title.
 $MIN_MAIN_WIDTH = 900
+$SETTLE_MS = 1000
+$POLL_MS = 1000
 
 function Get-MainWindow {
   $proc = Get-Process -Name 'DeepSeek Harness' -ErrorAction SilentlyContinue |
@@ -85,10 +91,8 @@ function Get-MainWindow {
   return $proc
 }
 
-# Returns the placement as plain values.
-# A WINDOWPLACEMENT struct returned from a function gets wrapped by PowerShell, and its nested
-# fields then read back as zero — so the struct never crosses a function boundary; only these
-# plain values do.
+# Plain values only: a WINDOWPLACEMENT returned from a function is wrapped by PowerShell and its
+# nested fields then read back as zero.
 function Get-PlacementValues([IntPtr] $handle) {
   $wp = New-Object DshWinKeeper+WINDOWPLACEMENT
   $wp.length = [System.Runtime.InteropServices.Marshal]::SizeOf([type][DshWinKeeper+WINDOWPLACEMENT])
@@ -108,11 +112,32 @@ function Get-PlacementValues([IntPtr] $handle) {
   }
 }
 
-function Save-Placement([object] $values) {
+# The work area of the monitor the window is on, in workspace coordinates.
+function Get-MonitorWorkArea([IntPtr] $handle) {
+  $area = [System.Windows.Forms.Screen]::FromHandle($handle).WorkingArea
+  $primary = [System.Windows.Forms.Screen]::PrimaryScreen.WorkingArea
+  return [pscustomobject]@{
+    x = [int]($area.X - $primary.X)
+    y = [int]($area.Y - $primary.Y)
+    w = [int]$area.Width
+    h = [int]$area.Height
+  }
+}
+
+function Save-Placement([IntPtr] $handle, [object] $values) {
   try {
+    $monitor = Get-MonitorWorkArea $handle
+    $state = [pscustomobject]@{
+      x         = $values.x
+      y         = $values.y
+      w         = $values.w
+      h         = $values.h
+      maximized = $values.maximized
+      monitor   = $monitor
+    }
     $dir = Split-Path -Parent $StatePath
     if (-not (Test-Path -LiteralPath $dir)) { New-Item -ItemType Directory -Path $dir -Force | Out-Null }
-    $values | ConvertTo-Json -Compress | Set-Content -LiteralPath $StatePath -Encoding utf8
+    $state | ConvertTo-Json -Compress -Depth 4 | Set-Content -LiteralPath $StatePath -Encoding utf8
   } catch {
     # A failed write only costs the next restore.
   }
@@ -130,8 +155,29 @@ function Read-SavedPlacement {
   }
 }
 
+function Set-PlacementValues([IntPtr] $handle, [int] $x, [int] $y, [int] $w, [int] $h, [bool] $maximize) {
+  $normal = New-Object DshWinKeeper+RECT
+  $normal.Left = $x
+  $normal.Top = $y
+  $normal.Right = $x + $w
+  $normal.Bottom = $y + $h
+
+  $minPoint = New-Object DshWinKeeper+POINT
+  $maxPoint = New-Object DshWinKeeper+POINT
+
+  $wp = New-Object DshWinKeeper+WINDOWPLACEMENT
+  $wp.length = [System.Runtime.InteropServices.Marshal]::SizeOf([type][DshWinKeeper+WINDOWPLACEMENT])
+  $wp.flags = 0
+  $wp.showCmd = if ($maximize) { $SW_SHOWMAXIMIZED } else { $SW_SHOWNORMAL }
+  $wp.ptMinPosition = $minPoint
+  $wp.ptMaxPosition = $maxPoint
+  $wp.rcNormalPosition = $normal
+
+  return [DshWinKeeper]::SetWindowPlacement($handle, [ref]$wp)
+}
+
 function Raise-Window([IntPtr] $handle) {
-  # A window moved by a helper process lands visible but can stay behind the foreground one.
+  # A window placed by a helper process lands visible but can stay behind the foreground one.
   # Raising it here is what stops the "click the taskbar icon to make DSH appear" symptom.
   if (-not [DshWinKeeper]::IsWindowVisible($handle)) {
     [void][DshWinKeeper]::ShowWindow($handle, $SW_SHOWNORMAL)
@@ -140,41 +186,58 @@ function Raise-Window([IntPtr] $handle) {
   [void][DshWinKeeper]::SetForegroundWindow($handle)
 }
 
-function Apply-Placement([IntPtr] $handle, [object] $saved) {
+# A rectangle of the saved size, guaranteed to sit inside the saved monitor.
+function Get-RectOnMonitor([object] $saved) {
+  $monitor = $saved.monitor
+  if ($null -eq $monitor -or $null -eq $monitor.w -or [int]$monitor.w -le 0) {
+    return [pscustomobject]@{ x = [int]$saved.x; y = [int]$saved.y; w = [int]$saved.w; h = [int]$saved.h }
+  }
+
+  $mx = [int]$monitor.x; $my = [int]$monitor.y
+  $mw = [int]$monitor.w; $mh = [int]$monitor.h
+
+  $inside =
+    $saved.x -ge $mx -and $saved.x -lt ($mx + $mw) -and
+    $saved.y -ge $my -and $saved.y -lt ($my + $mh)
+
+  if ($inside) {
+    return [pscustomobject]@{ x = [int]$saved.x; y = [int]$saved.y; w = [int]$saved.w; h = [int]$saved.h }
+  }
+
+  # Centre the saved size in that monitor instead of trusting an off-monitor rectangle.
+  $w = [Math]::Min([int]$saved.w, $mw)
+  $h = [Math]::Min([int]$saved.h, $mh)
+  return [pscustomobject]@{
+    x = $mx + [int](($mw - $w) / 2)
+    y = $my + [int](($mh - $h) / 2)
+    w = $w
+    h = $h
+  }
+}
+
+function Apply-Placement([IntPtr] $handle, [object] $saved, [string] $mode) {
+  if ($mode -eq 'native') { return 'native-untouched' }
+
   if ($null -eq $saved) {
-    # First run with no record: maximize, which is what this helper originally did.
+    # No record yet: maximize once, which is what this helper originally did.
     [void][DshWinKeeper]::ShowWindow($handle, $SW_SHOWMAXIMIZED)
     Raise-Window $handle
     return 'maximized-first-run'
   }
 
-  # Build the nested structs locally: assigning through `$wp.rcNormalPosition.Left` writes to a
-  # copy, because RECT is a value type.
-  $normal = New-Object DshWinKeeper+RECT
-  $normal.Left = [int]$saved.x
-  $normal.Top = [int]$saved.y
-  $normal.Right = [int]$saved.x + [int]$saved.w
-  $normal.Bottom = [int]$saved.y + [int]$saved.h
+  if ($mode -eq 'maximize') {
+    # Maximize on the monitor the window last used: give it a normal rectangle inside that
+    # monitor first, then maximize, so Windows picks that monitor for the maximized frame.
+    $rect = Get-RectOnMonitor $saved
+    if (-not (Set-PlacementValues $handle $rect.x $rect.y $rect.w $rect.h $true)) { return 'apply-failed' }
+    Raise-Window $handle
+    return 'maximized-on-saved-monitor'
+  }
 
-  $minPoint = New-Object DshWinKeeper+POINT
-  $maxPoint = New-Object DshWinKeeper+POINT
-
-  $wp = New-Object DshWinKeeper+WINDOWPLACEMENT
-  $wp.length = [System.Runtime.InteropServices.Marshal]::SizeOf([type][DshWinKeeper+WINDOWPLACEMENT])
-  $wp.flags = 0
-  $wp.showCmd = if ($saved.maximized -eq $true) { $SW_SHOWMAXIMIZED } else { $SW_SHOWNORMAL }
-  $wp.ptMinPosition = $minPoint
-  $wp.ptMaxPosition = $maxPoint
-  $wp.rcNormalPosition = $normal
-
-  # SetWindowPlacement, not SetWindowPos.
-  #
-  # It takes the very same workspace coordinates GetWindowPlacement produced, so no manual
-  # work-area offset is needed — and that offset is exactly what broke restoring onto a second
-  # monitor: the offset was read from the monitor the window happened to be on, not the one the
-  # saved position belonged to.
-  if (-not [DshWinKeeper]::SetWindowPlacement($handle, [ref]$wp)) { return 'apply-failed' }
-
+  # restore
+  if (-not (Set-PlacementValues $handle ([int]$saved.x) ([int]$saved.y) ([int]$saved.w) ([int]$saved.h) ($saved.maximized -eq $true))) {
+    return 'apply-failed'
+  }
   Raise-Window $handle
   return $(if ($saved.maximized -eq $true) { 'restored-maximized' } else { 'restored' })
 }
@@ -182,7 +245,7 @@ function Apply-Placement([IntPtr] $handle, [object] $saved) {
 # --- wait for the window to be SHOWN ------------------------------------------------
 # DSH creates the window hidden and shows it once its content is ready. Restoring a hidden
 # window leaves it visible-but-unraised, or lets DSH's own show() overwrite the placement, so
-# the keeper waits for the visible window before touching it.
+# wait for the visible window before touching it.
 $deadline = (Get-Date).AddSeconds($TimeoutSeconds)
 $proc = $null
 while ((Get-Date) -lt $deadline) {
@@ -200,15 +263,13 @@ Start-Sleep -Milliseconds 250
 
 $handle = [IntPtr]$proc.MainWindowHandle
 $saved = Read-SavedPlacement
-[void](Apply-Placement $handle $saved)
+[void](Apply-Placement $handle $saved $Mode)
 
 if ($ApplyOnly) { exit 0 }
 
 # --- record while the window exists ------------------------------------------------
 # Save only after the placement has been stable for a moment, so a drag writes once, and a
 # closed window ends the loop.
-$SETTLE_MS = 700
-$POLL_MS = 400
 $lastSignature = $null
 $stableSince = $null
 
@@ -216,7 +277,8 @@ while ($true) {
   $live = Get-MainWindow
   if ($null -eq $live) { break }
 
-  $values = Get-PlacementValues ([IntPtr]$live.MainWindowHandle)
+  $liveHandle = [IntPtr]$live.MainWindowHandle
+  $values = Get-PlacementValues $liveHandle
   if ($null -eq $values) { break }
 
   $signature = "$($values.x)|$($values.y)|$($values.w)|$($values.h)|$($values.maximized)"
@@ -224,7 +286,7 @@ while ($true) {
     $lastSignature = $signature
     $stableSince = Get-Date
   } elseif ($null -ne $stableSince -and ((Get-Date) - $stableSince).TotalMilliseconds -ge $SETTLE_MS) {
-    Save-Placement $values
+    Save-Placement $liveHandle $values
     $stableSince = $null
   }
 

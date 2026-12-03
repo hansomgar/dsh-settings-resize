@@ -16,7 +16,12 @@ The UI is bilingual and follows the active DSH language (Chinese or English).
 - **Persistent**: stored in `localStorage` under `dsh.settingsResize.v1`, so a full quit and relaunch keeps your settings.
 - **Bilingual**: text comes from the plugin's own `zh` / `en` dictionaries and switches instantly in **Settings → General → Language**.
 - **Reset to default**: one click returns to the shipped 800 × 800, fully opaque, and stops imposing a right panel width.
-- **Window placement remembered**: the position, size and maximized state are recorded while DSH runs and restored on the next start. A helper script (`tools/window-keeper.ps1`) does the window work; apart from that single restore it only reads the window, so resizing or moving by hand is never fought with.
+- **Window at startup** (three-way choice in Settings → General):
+  - **Restore the last position and size** (default) — position, size and maximized state come back as they were.
+  - **Maximize on the monitor it was last on** — leave from the primary and it maximizes there; leave from a secondary and it maximizes there.
+  - **Keep the DSH default** — the window is left alone.
+- **Both position-aware options remember the secondary monitor**, because the placement is stored in workspace coordinates rather than screen pixels.
+- The window work is done by a helper script (`tools/window-keeper.ps1`); apart from that single restore it only reads the window, so resizing or moving by hand is never fought with.
 
 > Why a helper script: the DSH window belongs to the Electron process while plugin code runs in the DSH Host process, and no IPC channel exposes window geometry.
 - **Never overflows the screen**: width is capped at `100vw - 48px` and height at `100vh - 2 * max(24px, var(--dsh-frame-overlay-top, 24px))`, so shrinking the window clamps the dialog instead of spilling it off-screen.

@@ -54,6 +54,7 @@ const React = {
     return [pending[i], () => {}]
   },
   useCallback: (fn) => fn,
+  useEffect: () => {},
   useRef: (value) => ({ current: value }),
 }
 const requireStub = (id) => {

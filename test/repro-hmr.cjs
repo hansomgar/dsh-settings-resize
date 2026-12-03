@@ -89,6 +89,7 @@ const React = {
   createElement: (type, props, ...children) => ({ type, props: props || {}, children: children.flat() }),
   useState: (init) => [typeof init === 'function' ? init() : init, () => {}],
   useCallback: (fn) => fn,
+  useEffect: () => {},
   useRef: (v) => ({ current: v }),
 }
 
