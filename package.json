@@ -26,7 +26,8 @@
     "locale/zh.json",
     "icon.svg",
     "README.md",
-    "README.en.md"
+    "README.en.md",
+    "tools/maximize-window.ps1"
   ],
   "peerDependencies": {
     "@deepseek-ai/schemastery": "*"
