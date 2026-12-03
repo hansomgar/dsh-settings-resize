@@ -1,21 +1,21 @@
 # dsh-settings-resize
 
-在 DeepSeek Harness 的**设置 → 通用设置**里加四个滑动条，用来调节设置弹窗的宽度、高度、透明度，以及左侧栏宽度。拖动即刻生效，选择会被记住。
+在 DeepSeek Harness 的**设置 → 通用设置**里加四个滑动条，用来调节设置弹窗的宽度、高度、透明度，以及右侧栏宽度。拖动即刻生效，选择会被记住。
 
 界面文案中英双语，跟随 DSH 的语言设置自动切换。
 
 中文 | [English](README.en.md)
 
-> Adds four sliders to **Settings → General** that resize the DeepSeek Harness Settings dialog, adjust its transparency, and set the left sidebar width. Changes apply immediately and persist across restarts. The UI follows the active DSH language (Chinese or English).
+> Adds four sliders to **Settings → General** that resize the DeepSeek Harness Settings dialog, adjust its transparency, and set the right panel width. Changes apply immediately and persist across restarts. The UI follows the active DSH language (Chinese or English).
 
 ## 功能
 
-- **宽度 / 高度 / 透明度 / 左侧栏宽度四个滑动条**：宽度 640–2400 px，高度 480–2160 px，透明度 0–100%，左侧栏 264–420 px。
-- **左侧栏宽度重启后恢复**：DSH 每次加载都会重置自己的布局，所以插件在启动时把保存的宽度重新应用一次。
+- **宽度 / 高度 / 透明度 / 右侧栏宽度四个滑动条**：宽度 640–2400 px，高度 480–2160 px，透明度 0–100%，右侧栏 300–1200 px。
+- **右侧栏宽度重启后恢复**：DSH 自己会记住每个对话打开了哪些标签页，但不记面板宽度 —— 它存在每次加载都会重置的根布局里。插件在启动时把保存的宽度重新应用一次，正好补上这一项。
 - **即时生效**：拖动时正在打开的设置弹窗马上跟着变化，不需要保存或重启。
 - **持久化**：写入 `localStorage` 的 `dsh.settingsResize.v1`，完全退出 DSH 再打开仍然是上次的设置。
 - **中英双语**：文案来自插件内置的 zh / en 字典，在「设置 → 通用 → 语言」里切换即时生效。
-- **恢复默认**：一键回到 DSH 原始的 800 × 800、完全不透明，并停止干预左侧栏宽度。
+- **恢复默认**：一键回到 DSH 原始的 800 × 800、完全不透明，并停止干预右侧栏宽度。
 - **不会溢出屏幕**：宽度不超过 `100vw - 48px`，高度不超过 `100vh - 2 * max(24px, var(--dsh-frame-overlay-top, 24px))`，窗口缩小时弹窗被自动夹住。
 - **只作用于设置弹窗**：规则全部挂在 `[data-shortcut-modal="settings"]` 上，其他弹窗、面板和页面不受影响。
 - **模型开关**：在 **设置 → 模型** 里每个提供商的卡片内，模型列表下方有开关。关闭后该模型**不再出现在对话时的模型选择器**里，但**设置页仍然显示它**（带「已隐藏」标记），随时可以重新打开。某个提供商的模型全部关闭时，该提供商也不会出现在选择器里。
@@ -41,7 +41,7 @@
 | `package.json` | 包清单：`dsh.bundle.patch` 指向 bundle patch，`dsh.client` 声明 Web 客户端半 |
 | `cordis.patch.yml` | 只插入一行 `dsh-settings-resize` |
 | `lib/index.js` | 宿主半，空实现；它的存在让客户端半随引导图一起加载 |
-| `client/client.js` | 全部功能：样式表、CSS 变量、`settings.general.item` 槽位注册、三个滑动条组件 |
+| `client/client.js` | 全部功能：样式表、CSS 变量、`settings.general.item` 槽位注册、四个滑动条组件 |
 | `locale/{en,zh}.json` | 插件页显示的标题与说明 |
 | `icon.svg` | 插件图标 |
 | `test/lifecycle.cjs` | 生命周期仿真测试（`node test/lifecycle.cjs`） |

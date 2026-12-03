@@ -126,7 +126,7 @@ const ctx = {
   layout: {
     panels: {
       applied: [],
-      setSidebar(px) {
+      setRightbar(px) {
         this.applied.push(px)
       },
     },
@@ -247,7 +247,7 @@ assert('registration renders a component', typeof registration.component === 'fu
 assert(
   'stored record is the documented shape',
   store.get('dsh.settingsResize.v1') ===
-    '{"width":800,"height":800,"heightUnit":"px","transparency":0,"sidebar":0}',
+    '{"width":800,"height":800,"heightUnit":"px","transparency":0,"rightbar":0}',
 )
 
 // 2. A stored 1200 x 90vh record (the shape the spec names) resolves to pixels.
@@ -257,24 +257,24 @@ assert('stored width restored', props.get('--dsh-settings-w') === '1200px')
 assert('90vh of a 900px viewport becomes 810px', props.get('--dsh-settings-h') === '810px')
 assert('a record without transparency stays opaque', props.get('--dsh-settings-alpha') === '100%')
 
-// 2a-bis. The sidebar width is a shell setting, not a dialog property: a stored width is
+// 2a-bis. The right-panel width is a shell setting, not a dialog property: a stored width is
 // re-applied through the layout service on start, and no stored width leaves the shell alone.
 ctx.layout.panels.applied.length = 0
-store.set('dsh.settingsResize.v1', JSON.stringify({ width: 1000, height: 900, sidebar: 360 }))
+store.set('dsh.settingsResize.v1', JSON.stringify({ width: 1000, height: 900, rightbar: 480 }))
 start()
-assert('a stored sidebar width is applied on start', ctx.layout.panels.applied.includes(360))
+assert('a stored right-panel width is applied on start', ctx.layout.panels.applied.includes(480))
 
 ctx.layout.panels.applied.length = 0
 store.set('dsh.settingsResize.v1', JSON.stringify({ width: 1000, height: 900 }))
 start()
-assert('no stored width leaves the sidebar untouched', ctx.layout.panels.applied.length === 0)
+assert('no stored width leaves the right panel untouched', ctx.layout.panels.applied.length === 0)
 
 ctx.layout.panels.applied.length = 0
-store.set('dsh.settingsResize.v1', JSON.stringify({ width: 1000, height: 900, sidebar: 9999 }))
+store.set('dsh.settingsResize.v1', JSON.stringify({ width: 1000, height: 900, rightbar: 9999 }))
 start()
 assert(
-  'an out-of-range width is clamped to the shell range',
-  ctx.layout.panels.applied.includes(420),
+  'an out-of-range right-panel width is clamped',
+  ctx.layout.panels.applied.includes(1200),
   JSON.stringify(ctx.layout.panels.applied),
 )
 

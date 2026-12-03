@@ -20,7 +20,7 @@ check('claims four sliders and the code has four', /four sliders/i.test(en) && (
 check('states width range 640-2400', en.includes('640') && en.includes('2400') && /WIDTH = \{ min: 640, max: 2400/.test(client))
 check('states height range 480-2160', en.includes('480') && en.includes('2160') && /HEIGHT = \{ min: 480, max: 2160/.test(client))
 check('states transparency range 0-100', /transparency 0–100%/.test(en) && /TRANSPARENCY = \{ min: 0, max: 100/.test(client))
-check('states sidebar range 264-420', en.includes('264') && en.includes('420') && /SIDEBAR = \{ min: 264, max: 420/.test(client))
+check('states right panel range 300-1200', en.includes('300') && en.includes('1200') && /RIGHTBAR = \{ min: 300, max: 1200/.test(client))
 check('names the General settings section', /Settings → General/.test(en) && /settings\.general\.item/.test(client))
 check(
   'states defaults 800x800',
