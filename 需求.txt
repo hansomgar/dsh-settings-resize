@@ -719,7 +719,7 @@ html {
     "icon.svg",
     "README.md",
     "README.en.md",
-    "tools/maximize-window.ps1"
+    "tools/window-keeper.ps1"
   ],
   "peerDependencies": {
     "@deepseek-ai/schemastery": "*"
@@ -928,19 +928,22 @@ function installFilters(registry, state) {
 }
 
 /**
- * Maximize the DSH desktop window once, as the app starts.
+ * Remember the DSH window's placement, and restore it on the next start.
  *
- * The window belongs to the Electron process; this Host runs in a different process and no IPC
- * channel exposes window geometry, so the plugin cannot maximize it directly. It starts a
- * short-lived PowerShell child that uses the Win32 window API instead. That child waits for the
- * window to appear, sends one maximize command and exits — nothing stays resident, so resizing
- * or restoring the window afterwards is never fought with.
+ * Two things happen here, both through one short-lived helper process:
  *
- * Only the desktop build is touched: `process.execPath` is the Electron binary there, while a
- * `dsh web` deployment (and the test runner) has a plain node path, which is how this stays
- * inert everywhere else.
+ *   - on start it restores the saved position/size (or maximizes, on a first run with no
+ *     record), which is the behaviour this replaced;
+ *   - while DSH runs it watches the placement and saves it whenever it settles.
+ *
+ * The helper only READS the window apart from that single restore, so resizing by hand is never
+ * fought with, and it exits as soon as the window is gone.
+ *
+ * Why a helper at all: the window belongs to the Electron process, while plugin code runs in
+ * the separate DSH Host process, and no IPC channel exposes window geometry. A child process
+ * can use the Win32 window API instead.
  */
-function maximizeDesktopWindow() {
+function startWindowKeeper() {
   if (process.platform !== 'win32') return
 
   /*
@@ -953,27 +956,25 @@ function maximizeDesktopWindow() {
    */
   const executable = typeof process.execPath === 'string' ? process.execPath : ''
   const entry = Array.isArray(process.argv) ? String(process.argv[1] ?? '') : ''
-  const isDesktop =
-    /deepseek harness/i.test(executable) || /dsh-desktop-host/i.test(entry)
+  const isDesktop = /deepseek harness/i.test(executable) || /dsh-desktop-host/i.test(entry)
   if (!isDesktop) return
 
-  // One spawn per process, even if the plugin is re-applied by a hot reload.
+  // One helper per process, even if the plugin is re-applied by a hot reload.
   const guard = typeof globalThis === 'object' ? globalThis : undefined
-  const key = '__dshSettingsResizeMaximize'
+  const key = '__dshSettingsResizeWindowKeeper'
   if (guard !== undefined && guard[key] === true) return
   if (guard !== undefined) guard[key] = true
 
   let script
   try {
-    script = fileURLToPath(new URL('../tools/maximize-window.ps1', import.meta.url))
+    script = fileURLToPath(new URL('../tools/window-keeper.ps1', import.meta.url))
   } catch {
     return
   }
 
   try {
     // Not detached: a detached child loses the console/handles `Add-Type` needs, and the
-    // helper would then fail silently. The Host process outlives the helper anyway, and the
-    // helper exits in well under a second, so nothing is orphaned.
+    // helper would then fail silently. It exits on its own when the window closes.
     const child = spawn(
       'powershell.exe',
       [
@@ -988,7 +989,7 @@ function maximizeDesktopWindow() {
       ],
       { stdio: 'ignore', windowsHide: true },
     )
-    // A failed child is silent: an unmaximized window is not an error worth surfacing.
+    // A failed child is silent: an unrestored window is not an error worth surfacing.
     child.on('error', () => {})
   } catch {
     // A blocked spawn must never break the plugin.
@@ -1001,14 +1002,14 @@ export function apply(ctx) {
   const settings = ctx.settings
   const registry = liveRegistry(ctx)
 
-  // Startup side effect: open maximized, then leave the window alone. Guarded so a hot reload
-  // does not spawn a second helper.
+  // Startup side effect: restore the saved placement, then keep recording it. Guarded so a
+  // hot reload does not spawn a second helper.
   ctx.effect(
     () => {
-      maximizeDesktopWindow()
+      startWindowKeeper()
       return () => {}
     },
-    'dsh-settings-resize: maximize window on start',
+    'dsh-settings-resize: window keeper',
   )
 
   /** Holder so the wrappers always see the current switch state. */

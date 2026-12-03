@@ -16,9 +16,9 @@ The UI is bilingual and follows the active DSH language (Chinese or English).
 - **Persistent**: stored in `localStorage` under `dsh.settingsResize.v1`, so a full quit and relaunch keeps your settings.
 - **Bilingual**: text comes from the plugin's own `zh` / `en` dictionaries and switches instantly in **Settings → General → Language**.
 - **Reset to default**: one click returns to the shipped 800 × 800, fully opaque, and stops imposing a right panel width.
-- **Maximized on start**: at startup the plugin runs `tools/maximize-window.ps1` once; it maximizes the main window through the Win32 API and exits immediately. Nothing stays resident, so resizing or restoring the window afterwards is never fought with.
+- **Window placement remembered**: the position, size and maximized state are recorded while DSH runs and restored on the next start. A helper script (`tools/window-keeper.ps1`) does the window work; apart from that single restore it only reads the window, so resizing or moving by hand is never fought with.
 
-> Why a helper script: the DSH window belongs to the Electron process while plugin code runs in the DSH Host process, and no IPC channel exposes window geometry. That is also why it is a one-shot helper rather than a resident watcher or a boot-time autostart.
+> Why a helper script: the DSH window belongs to the Electron process while plugin code runs in the DSH Host process, and no IPC channel exposes window geometry.
 - **Never overflows the screen**: width is capped at `100vw - 48px` and height at `100vh - 2 * max(24px, var(--dsh-frame-overlay-top, 24px))`, so shrinking the window clamps the dialog instead of spilling it off-screen.
 - **Scoped to the Settings dialog**: every rule is keyed on `[data-shortcut-modal="settings"]`; other dialogs, panels and pages are untouched.
 - **Model switches**: inside each provider card on **Settings → Models**, below its model list. Turning a model off removes it from the **conversation model picker** only — the Settings page keeps listing it with a "Hidden" badge, and it can be turned back on at any time. Turning off every model of a provider also removes that provider from the picker.
