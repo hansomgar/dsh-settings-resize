@@ -1,20 +1,21 @@
 # dsh-settings-resize
 
-Adds three sliders to **Settings → General** in DeepSeek Harness that resize the Settings dialog and adjust its transparency. Changes apply immediately and are remembered across restarts.
+Adds four sliders to **Settings → General** in DeepSeek Harness that resize the Settings dialog, adjust its transparency, and set the left sidebar width. Changes apply immediately and are remembered across restarts.
 
 The UI is bilingual and follows the active DSH language (Chinese or English).
 
 [中文](README.md) | English
 
-> 在 DeepSeek Harness 的**设置 → 通用设置**里加三个滑动条，用来调节设置弹窗的宽度、高度和透明度。拖动即刻生效，选择会被记住。
+> 在 DeepSeek Harness 的**设置 → 通用设置**里加四个滑动条，用来调节设置弹窗的宽度、高度、透明度，以及左侧栏宽度。拖动即刻生效，选择会被记住。
 
 ## Features
 
-- **Width / Height / Transparency**, three sliders: width 640–2400 px, height 480–2160 px, transparency 0–100%.
+- **Width / Height / Transparency / Sidebar width**, four sliders: width 640–2400 px, height 480–2160 px, transparency 0–100%, sidebar 264–420 px.
+- **Sidebar width survives a restart**: the shell resets its own layout on every load, so the saved width is re-applied through the layout service at plugin start.
 - **Live**: the open Settings dialog resizes while you drag. No save button, no restart.
 - **Persistent**: stored in `localStorage` under `dsh.settingsResize.v1`, so a full quit and relaunch keeps your settings.
 - **Bilingual**: text comes from the plugin's own `zh` / `en` dictionaries and switches instantly in **Settings → General → Language**.
-- **Reset to default**: one click returns to the shipped 800 × 800, fully opaque.
+- **Reset to default**: one click returns to the shipped 800 × 800, fully opaque, and stops imposing a sidebar width.
 - **Never overflows the screen**: width is capped at `100vw - 48px` and height at `100vh - 2 * max(24px, var(--dsh-frame-overlay-top, 24px))`, so shrinking the window clamps the dialog instead of spilling it off-screen.
 - **Scoped to the Settings dialog**: every rule is keyed on `[data-shortcut-modal="settings"]`; other dialogs, panels and pages are untouched.
 - **Model switches**: inside each provider card on **Settings → Models**, below its model list. Turning a model off removes it from the **conversation model picker** only — the Settings page keeps listing it with a "Hidden" badge, and it can be turned back on at any time. Turning off every model of a provider also removes that provider from the picker.

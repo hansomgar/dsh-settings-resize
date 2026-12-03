@@ -94,7 +94,7 @@ if (styleAt > 0 && styleEnd > styleAt) {
 const client = read('client/client.js')
 const claims = [
   ['slider ranges', /WIDTH = \{ min: 640, max: 2400, step: 10, unit: 'px' \}/.test(client) && /HEIGHT = \{ min: 480, max: 2160, step: 10, unit: 'px' \}/.test(client) && /TRANSPARENCY = \{ min: 0, max: 100, step: 1, unit: '%' \}/.test(client)],
-  ['defaults', /DEFAULT_STATE = \{ width: 800, height: 800, heightUnit: 'px', transparency: 0 \}/.test(client)],
+  ['defaults', /DEFAULT_STATE = \{[\s\S]{0,120}?width: 800,\s*height: 800/.test(client)],
   ['storage key', /STORAGE_KEY = 'dsh\.settingsResize\.v1'/.test(client)],
   ['slot id', /id: 'settings-resize'/.test(client)],
   ['slot order', /order: 18/.test(client)],

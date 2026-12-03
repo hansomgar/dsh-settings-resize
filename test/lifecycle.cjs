@@ -72,9 +72,9 @@ assert('module id is dsh-settings-resize', mods.length === 1 && mods[0].id === '
 const exported = mods[0].factory(requireStub)
 assert('exports.name', exported.name === 'dsh-settings-resize')
 assert(
-  'exports.inject declares slots, locale, configForms, both remote namespaces and the picker directory',
+  'exports.inject declares slots, locale, configForms, both remote namespaces, the picker directory and the layout service',
   JSON.stringify(exported.inject) ===
-    '["slots","locale","configForms","remote","remote.settings","remote.session","modelDirectories"]',
+    '["slots","locale","configForms","remote","remote.settings","remote.session","modelDirectories","layout"]',
   JSON.stringify(exported.inject),
 )
 assert('exports.apply is a function', typeof exported.apply === 'function')
@@ -120,6 +120,16 @@ const ctx = {
   },
   get locale() {
     return localeStub
+  },
+  // The shell's width service. `panels` is a plain field on the real LayoutController, which is
+  // what the plugin calls to apply a saved sidebar width.
+  layout: {
+    panels: {
+      applied: [],
+      setSidebar(px) {
+        this.applied.push(px)
+      },
+    },
   },
   slots: {
     // The real service returns a disposer to the caller's ctx.effect; it is not an
@@ -237,7 +247,7 @@ assert('registration renders a component', typeof registration.component === 'fu
 assert(
   'stored record is the documented shape',
   store.get('dsh.settingsResize.v1') ===
-    '{"width":800,"height":800,"heightUnit":"px","transparency":0}',
+    '{"width":800,"height":800,"heightUnit":"px","transparency":0,"sidebar":0}',
 )
 
 // 2. A stored 1200 x 90vh record (the shape the spec names) resolves to pixels.
@@ -246,6 +256,27 @@ start()
 assert('stored width restored', props.get('--dsh-settings-w') === '1200px')
 assert('90vh of a 900px viewport becomes 810px', props.get('--dsh-settings-h') === '810px')
 assert('a record without transparency stays opaque', props.get('--dsh-settings-alpha') === '100%')
+
+// 2a-bis. The sidebar width is a shell setting, not a dialog property: a stored width is
+// re-applied through the layout service on start, and no stored width leaves the shell alone.
+ctx.layout.panels.applied.length = 0
+store.set('dsh.settingsResize.v1', JSON.stringify({ width: 1000, height: 900, sidebar: 360 }))
+start()
+assert('a stored sidebar width is applied on start', ctx.layout.panels.applied.includes(360))
+
+ctx.layout.panels.applied.length = 0
+store.set('dsh.settingsResize.v1', JSON.stringify({ width: 1000, height: 900 }))
+start()
+assert('no stored width leaves the sidebar untouched', ctx.layout.panels.applied.length === 0)
+
+ctx.layout.panels.applied.length = 0
+store.set('dsh.settingsResize.v1', JSON.stringify({ width: 1000, height: 900, sidebar: 9999 }))
+start()
+assert(
+  'an out-of-range width is clamped to the shell range',
+  ctx.layout.panels.applied.includes(420),
+  JSON.stringify(ctx.layout.panels.applied),
+)
 
 // 2b. Transparency: the slider measures transparency, the property carries surface opacity.
 store.set(

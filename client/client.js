@@ -35,8 +35,21 @@ window.__ModuleLoader__.load({
     // button stay findable while the surface itself is fully see-through.
     const TRANSPARENCY = { min: 0, max: 100, step: 1, unit: '%' }
 
+    /*
+     * Sidebar width. The bounds are the shell's own: `SIDEBAR_MIN = 264`, `SIDEBAR_MAX = 420`
+     * and `SIDEBAR_DEFAULT = 280` in `@deepseek-ai/dsh-client-ui-layout`. Anything outside that
+     * range would be clamped by the shell anyway, so offering it here would only mislead.
+     */
+    const SIDEBAR = { min: 264, max: 420, step: 4, unit: 'px' }
+
     /** The shipped dialog, and what 恢复默认 restores. */
-    const DEFAULT_STATE = { width: 800, height: 800, heightUnit: 'px', transparency: 0 }
+    const DEFAULT_STATE = {
+      width: 800,
+      height: 800,
+      heightUnit: 'px',
+      transparency: 0,
+      sidebar: 0,
+    }
 
     /** Locale namespace, also the entry id in cordis.patch.yml. */
     const NS = 'dsh-settings-resize'
@@ -550,10 +563,13 @@ window.__ModuleLoader__.load({
      */
     const zh = {
       title: '设置窗口尺寸',
-      description: '拖动滑块调节设置弹窗的宽高与透明度，改动立刻生效并被记住。',
+      description: '拖动滑块调节设置弹窗的宽高与透明度，并记住左侧栏宽度，改动立刻生效并被记住。',
       width: '宽度',
       height: '高度',
       transparency: '透明度',
+      sidebar: '左侧栏宽度',
+      sidebarHintAuto: '拖动上面的滑块设定左侧栏宽度，重启后自动恢复。',
+      sidebarHintApplied: '左侧栏已设为 {width}px，重启后自动恢复。',
       slider: '{label}滑动条',
       field: '{label}（{unit}）',
       unitPx: '像素',
@@ -577,10 +593,13 @@ window.__ModuleLoader__.load({
 
     const en = {
       title: 'Settings window size',
-      description: 'Drag the sliders to resize the Settings dialog and adjust its transparency. Changes apply immediately and are remembered.',
+      description: 'Drag the sliders to resize the Settings dialog, adjust its transparency, and set the left sidebar width. Changes apply immediately and are remembered.',
       width: 'Width',
       height: 'Height',
       transparency: 'Transparency',
+      sidebar: 'Left sidebar width',
+      sidebarHintAuto: 'Drag the slider above to set the sidebar width; it is restored after a restart.',
+      sidebarHintApplied: 'The sidebar is set to {width}px and is restored after a restart.',
       slider: '{label} slider',
       field: '{label} ({unit})',
       unitPx: 'px',
@@ -888,6 +907,13 @@ html {
         height = (height * (window.innerHeight || DEFAULT_STATE.height)) / 100
       }
       const transparency = toNumber(raw.transparency)
+      // 0 means "leave the shell alone": the user has not chosen a width, so the plugin must not
+      // impose one. Any other value is clamped into the shell's own range.
+      const sidebarRaw = toNumber(raw.sidebar)
+      const sidebar =
+        sidebarRaw === undefined || sidebarRaw <= 0
+          ? 0
+          : clamp(Math.round(sidebarRaw), SIDEBAR.min, SIDEBAR.max)
       return {
         width: clamp(Math.round(width === undefined ? DEFAULT_STATE.width : width), WIDTH.min, WIDTH.max),
         height: clamp(Math.round(height === undefined ? DEFAULT_STATE.height : height), HEIGHT.min, HEIGHT.max),
@@ -897,6 +923,7 @@ html {
           TRANSPARENCY.min,
           TRANSPARENCY.max,
         ),
+        sidebar: sidebar,
       }
     }
 
@@ -906,6 +933,35 @@ html {
         return normalize(raw === null ? null : JSON.parse(raw))
       } catch {
         return normalize(null)
+      }
+    }
+
+    /**
+     * Apply the sidebar width through the shell's own layout service.
+     *
+     * `ctx.layout` is a `LayoutController`, whose public surface has no width setter — but the
+     * controller keeps the shell's action set on its `panels` property, and that set carries
+     * `setSidebar(px)`. TypeScript's `private` is a compile-time annotation only: the emitted
+     * class assigns the real object to a plain field, so the shell's own clamping, its
+     * collapse bookkeeping and its re-render all run exactly as they do for a drag.
+     *
+     * The call is best effort. If a future release renames the field, the width simply is not
+     * applied; nothing else in this plugin depends on it, and the dialog controls keep working.
+     *
+     * @param layout - the `ctx.layout` service, or undefined when the shell is absent.
+     * @param px - width in pixels; 0 leaves the shell's current width alone.
+     * @returns whether a width was applied.
+     */
+    function applySidebarWidth(layout, px) {
+      if (px <= 0) return false
+      const setSidebar = layout?.panels?.setSidebar
+      if (typeof setSidebar !== 'function') return false
+      try {
+        setSidebar.call(layout.panels, px)
+        return true
+      } catch {
+        // A layout owner that changed shape must never break the settings dialog.
+        return false
       }
     }
 
@@ -929,6 +985,7 @@ html {
             height: next.height,
             heightUnit: next.heightUnit,
             transparency: next.transparency,
+            sidebar: next.sidebar,
           }),
         )
       } catch {
@@ -1019,17 +1076,25 @@ html {
       // `t` is supplied by the framework through the registration's `locale` option and
       // re-renders the row when the active language changes.
       const t = props.t
+      // The shell's layout service. Absent in a composition without the AppFrame; the width
+      // control then simply does nothing rather than throwing.
+      const layout = props.layout
       const [state, setState] = useState(readStored)
       const [notice, setNotice] = useState('')
       // A pointer drag fires several fields in one tick, so the value the next edit composes
       // against comes from a ref rather than from this render's closure.
       const stateRef = useRef(state)
 
-      const commit = useCallback((next) => {
-        const applied = applyState(next)
-        stateRef.current = applied
-        setState(applied)
-      }, [])
+      const commit = useCallback(
+        (next) => {
+          const applied = applyState(next)
+          // The sidebar is part of the shell, not of the dialog, so it is applied separately.
+          applySidebarWidth(layout, applied.sidebar)
+          stateRef.current = applied
+          setState(applied)
+        },
+        [layout],
+      )
 
       const changeWidth = useCallback(
         (width) => {
@@ -1052,6 +1117,13 @@ html {
         [commit],
       )
 
+      const changeSidebar = useCallback(
+        (sidebar) => {
+          commit({ ...stateRef.current, sidebar: sidebar })
+        },
+        [commit],
+      )
+
       const reset = useCallback(() => {
         setNotice('')
         commit(DEFAULT_STATE)
@@ -1060,7 +1132,8 @@ html {
       const isDefault =
         state.width === DEFAULT_STATE.width &&
         state.height === DEFAULT_STATE.height &&
-        state.transparency === DEFAULT_STATE.transparency
+        state.transparency === DEFAULT_STATE.transparency &&
+        state.sidebar === DEFAULT_STATE.sidebar
 
       return h(
         'div',
@@ -1104,6 +1177,27 @@ html {
             onNotice: setNotice,
             t: t,
           }),
+        ),
+        // The sidebar belongs to the shell rather than to this dialog, so it sits in its own
+        // group with its own explanation and its own "leave it alone" state.
+        h(
+          'div',
+          { className: 'dsh-settings-resize-sliders' },
+          h(Slider, {
+            domain: SIDEBAR,
+            label: t('sidebar'),
+            name: 'sidebar',
+            unitLabel: t('unitPx'),
+            value: state.sidebar === 0 ? SIDEBAR.min : state.sidebar,
+            onCommit: changeSidebar,
+            onNotice: setNotice,
+            t: t,
+          }),
+        ),
+        h(
+          'div',
+          { className: 'dsh-settings-resize-desc' },
+          state.sidebar === 0 ? t('sidebarHintAuto') : t('sidebarHintApplied', { width: state.sidebar }),
         ),
         notice === ''
           ? null
@@ -1236,7 +1330,11 @@ html {
       // the plugin stops, so the shipped dialog returns untouched.
       ctx.effect(
         () => {
-          applyState(readStored())
+          const restored = applyState(readStored())
+          // The sidebar width lives in the shell, so it is restored through the layout service
+          // rather than through a custom property. It is applied on start, which is what makes
+          // the width survive a reload — the shell resets its own layout on every load.
+          applySidebarWidth(ctx.layout, restored.sidebar)
           return () => {
             clearState()
           }
@@ -1247,6 +1345,8 @@ html {
       // A row inside General settings. The slot is declared by the General section at
       // runtime, so `inject` accounts for any order between the two registrations.
       // `locale` gives the component a `t` seat and re-renders the row on a language change.
+      // `layout` is the shell's width service, passed through so the sidebar slider can apply
+      // its value without this module reaching for a global.
       ctx.effect(
         () =>
           ctx.slots.inject('settings.general.item', () =>
@@ -1258,6 +1358,7 @@ html {
                 locale: NS,
                 // Read at projection time, so the nav text follows the active language.
                 label: () => locale.bind(NS)('title'),
+                inject: () => ({ layout: ctx.layout }),
               },
               Section,
             ),
@@ -1377,7 +1478,16 @@ html {
        * the parent `remote` alone throws `cannot get property "remote.settings" without inject`
        * at the first call.
        */
-      inject: ['slots', 'locale', 'configForms', 'remote', 'remote.settings', 'remote.session', 'modelDirectories'],
+      inject: [
+        'slots',
+        'locale',
+        'configForms',
+        'remote',
+        'remote.settings',
+        'remote.session',
+        'modelDirectories',
+        'layout',
+      ],
       apply: apply,
     }
   },
