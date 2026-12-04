@@ -45,6 +45,7 @@ if (-not ('DshWinKeeper' -as [type])) {
 [DllImport("user32.dll")] public static extern bool GetWindowPlacement(IntPtr h, ref WINDOWPLACEMENT p);
 [DllImport("user32.dll")] public static extern bool SetWindowPlacement(IntPtr h, ref WINDOWPLACEMENT p);
 [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr h, int cmd);
+[DllImport("user32.dll")] public static extern bool IsZoomed(IntPtr h);
 [DllImport("user32.dll")] public static extern bool IsWindow(IntPtr h);
 [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr h);
 [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h);
@@ -172,6 +173,17 @@ function Set-PlacementValues([IntPtr] $handle, [int] $x, [int] $y, [int] $w, [in
   $wp.ptMinPosition = $minPoint
   $wp.ptMaxPosition = $maxPoint
   $wp.rcNormalPosition = $normal
+
+  # Un-maximize first, and it is not optional.
+  #
+  # SetWindowPlacement on a window that is ALREADY maximized silently ignores the new
+  # placement: showCmd stays 3 and rcNormalPosition keeps its old value. That is what made a
+  # secondary-monitor restore land back on the primary — the saved release rectangle still
+  # described wherever the window was last normalized, which was the primary screen.
+  if ([DshWinKeeper]::IsZoomed($handle)) {
+    [void][DshWinKeeper]::ShowWindow($handle, $SW_SHOWNORMAL)
+    Start-Sleep -Milliseconds 120
+  }
 
   return [DshWinKeeper]::SetWindowPlacement($handle, [ref]$wp)
 }
