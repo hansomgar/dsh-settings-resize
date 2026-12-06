@@ -57,6 +57,13 @@ if (-not ('DshWinKeeper' -as [type])) {
 [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h);
 [DllImport("user32.dll")] public static extern bool BringWindowToTop(IntPtr h);
 [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr h, out RECT r);
+[DllImport("user32.dll")] public static extern IntPtr SetWinEventHook(uint eventMin, uint eventMax, IntPtr hmodWinEventProc, WinEventProc lpfnWinEventProc, uint idProcess, uint idThread, uint dwFlags);
+[DllImport("user32.dll")] public static extern bool UnhookWinEvent(IntPtr hWinEventHook);
+[DllImport("user32.dll")] public static extern bool PeekMessage(out MSG lpMsg, IntPtr hWnd, uint wMsgFilterMin, uint wMsgFilterMax, uint wRemoveMsg);
+[DllImport("user32.dll")] public static extern bool TranslateMessage(ref MSG lpMsg);
+[DllImport("user32.dll")] public static extern IntPtr DispatchMessage(ref MSG lpMsg);
+public delegate void WinEventProc(IntPtr hWinEventHook, uint eventType, IntPtr hwnd, int idObject, int idChild, uint dwEventThread, uint dwmsEventTime);
+[StructLayout(LayoutKind.Sequential)] public struct MSG { public IntPtr hwnd; public uint message; public IntPtr wParam; public IntPtr lParam; public uint time; public int ptX; public int ptY; }
 [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
 [StructLayout(LayoutKind.Sequential)] public struct POINT { public int X; public int Y; }
 [StructLayout(LayoutKind.Sequential)] public struct RECT { public int Left; public int Top; public int Right; public int Bottom; }
@@ -81,6 +88,25 @@ $SW_SHOWMAXIMIZED = 3
 # tells them apart without depending on a localized title.
 $MIN_MAIN_WIDTH = 900
 $SETTLE_MS = 1000
+# Position changes arrive as events instead of being polled.
+$EVENT_OBJECT_LOCATIONCHANGE = 0x800B
+$WINEVENT_OUTOFCONTEXT = 0x0000
+$WM_QUIT = 0x0012
+$PM_REMOVE = 0x0001
+# Checking that the window still exists is not position polling: it reads only the handle.
+# Elapsed time for settle checks.
+#
+# Not [Environment]::TickCount64: this script runs under powershell.exe (Windows PowerShell
+# 5.1, .NET Framework), where that member does not exist and silently yields $null. Because
+# `$null -ne 0` is true, the "an event arrived" test passed while the arithmetic produced 0,
+# so the settle threshold was never reached and nothing was ever saved. Stopwatch exists on
+# both runtimes and is monotonic.
+$script:clock = [System.Diagnostics.Stopwatch]::StartNew()
+
+$LIVENESS_MS = 3000
+# Safety net for a host where the hook never fires (remote session, odd shell): reconcile once
+# a minute. Cheap, and it keeps the recorder from going silently dead.
+$RECONCILE_MS = 60000
 $POLL_MS = 1000
 
 # Append one line to the diagnostic log when one was requested.
@@ -308,61 +334,125 @@ $saved = Read-SavedPlacement
 if ($ApplyOnly) { exit 0 }
 
 # --- record while the window exists ------------------------------------------------
-# Save only after the placement has been stable for a moment, so a drag writes once, and a
-# closed window ends the loop.
+# Events, not polling. A location change on the tracked window marks it dirty; once the
+# placement has been quiet for SETTLE_MS the value is read once and saved. Dragging therefore
+# writes nothing until the user lets go, and a window that never moves costs no reads at all.
 $lastSignature = $null
-$stableSince = $null
-
 $missingSince = $null
+
+# Kept in script scope: PowerShell collects a delegate that nothing references, and the hook
+# would then call into freed memory.
+$script:eventTick = -1
+$script:tracked = $handle
+
+$script:hookProc = [DshWinKeeper+WinEventProc]{
+  param($hHook, $eventType, $hwnd, $idObject, $idChild, $dwEventThread, $dwmsEventTime)
+  # idObject 0 is OBJID_WINDOW: only the window itself, not every child relayout.
+  if ($hwnd -eq $script:tracked -and $idObject -eq 0 -and $idChild -eq 0) {
+    $script:eventTick = $script:clock.ElapsedMilliseconds
+  }
+}
+
+$hook = [DshWinKeeper]::SetWinEventHook(
+  $EVENT_OBJECT_LOCATIONCHANGE, $EVENT_OBJECT_LOCATIONCHANGE,
+  [IntPtr]::Zero, $script:hookProc, 0, 0, $WINEVENT_OUTOFCONTEXT
+)
+if ($hook -eq [IntPtr]::Zero) {
+  Write-Log 'warn: SetWinEventHook failed; relying on the reconcile pass only'
+} else {
+  Write-Log 'hook installed'
+}
+
+$msg = New-Object DshWinKeeper+MSG
+$nextLiveness = $script:clock.ElapsedMilliseconds + $LIVENESS_MS
+$nextReconcile = $script:clock.ElapsedMilliseconds + $RECONCILE_MS
 
 while ($true) {
   try {
-  $live = Get-MainWindow
-  if ($null -eq $live) {
-    # A transient gap is normal while DSH rebuilds its window; only give up when the app is
-    # genuinely gone or the gap has lasted far longer than any reload.
-    if ($null -eq $missingSince) {
-      $missingSince = Get-Date
-      Write-Log 'window lookup failed; starting grace'
+    # Drain the message queue: this is what delivers the hook callbacks.
+    #
+    # The drain is capped. An Electron window repaints continuously, so an uncapped
+    # `while (PeekMessage(...))` can stay true for a very long time — and while it runs, the
+    # settle check below never executes, so nothing is ever saved. That is exactly the bug this
+    # cap fixes: the event arrived, the loop never got back to looking at it.
+    $handled = 0
+    while ($handled -lt 256 -and [DshWinKeeper]::PeekMessage([ref]$msg, [IntPtr]::Zero, 0, 0, $PM_REMOVE)) {
+      $handled++
+      if ($msg.message -eq $WM_QUIT) { break }
+      [void][DshWinKeeper]::TranslateMessage([ref]$msg)
+      [void][DshWinKeeper]::DispatchMessage([ref]$msg)
     }
-    if (-not (Test-DshRunning)) {
-      Write-Log 'exit: no DSH process remains'
-      break
+
+    $now = $script:clock.ElapsedMilliseconds
+
+    # Liveness: only the handle is inspected here, never the placement.
+    if ($now -ge $nextLiveness) {
+      $nextLiveness = $now + $LIVENESS_MS
+      $live = Get-MainWindow
+      if ($null -eq $live) {
+        if ($null -eq $missingSince) {
+          $missingSince = Get-Date
+          Write-Log 'window lookup failed; starting grace'
+        }
+        if (-not (Test-DshRunning)) {
+          Write-Log 'exit: no DSH process remains'
+          break
+        }
+        if (((Get-Date) - $missingSince).TotalSeconds -ge $GoneGraceSeconds) {
+          Write-Log ("exit: window missing for {0}s" -f $GoneGraceSeconds)
+          break
+        }
+      } else {
+        if ($null -ne $missingSince) {
+          Write-Log 'window is back'
+          $missingSince = $null
+        }
+        $liveHandle = [IntPtr]$live.MainWindowHandle
+        if ($liveHandle -ne $script:tracked) {
+          # DSH rebuilt its window: follow it and take one reading of the new one.
+          Write-Log 'tracked window changed'
+          $script:tracked = $liveHandle
+          $script:eventTick = $now
+        }
+      }
     }
-    if (((Get-Date) - $missingSince).TotalSeconds -ge $GoneGraceSeconds) {
-      Write-Log ("exit: window missing for {0}s" -f $GoneGraceSeconds)
-      break
+
+    # Write once the placement has been quiet long enough, and do a slow reconcile so a host
+    # whose hook never fires still records.
+    $due = ($script:eventTick -ge 0 -and ($now - $script:eventTick) -ge $SETTLE_MS)
+    if (-not $due -and $now -ge $nextReconcile) { $due = $true }
+
+    if ($due) {
+      if ($now -ge $nextReconcile) {
+        $nextReconcile = $now + $RECONCILE_MS
+        $script:eventTick = -1
+      } else {
+        $script:eventTick = -1
+      }
+
+      $live = Get-MainWindow
+      if ($null -ne $live) {
+        $liveHandle = [IntPtr]$live.MainWindowHandle
+        $values = Get-PlacementValues $liveHandle
+        if ($null -ne $values) {
+          # The monitor belongs in the signature: a window can move to another screen without
+          # its saved rectangle changing, and that still has to be persisted.
+          $monitorNow = Get-MonitorWorkArea $liveHandle
+          $signature = "$($values.x)|$($values.y)|$($values.w)|$($values.h)|$($values.maximized)|$($monitorNow.x)|$($monitorNow.y)|$($monitorNow.w)|$($monitorNow.h)"
+          if ($signature -ne $lastSignature) {
+            $lastSignature = $signature
+            Save-Placement $liveHandle $values $monitorNow
+            Write-Log 'placement saved'
+          }
+        }
+      }
     }
-    Start-Sleep -Milliseconds $POLL_MS
-    continue
-  }
-  if ($null -ne $missingSince) {
-    Write-Log 'window is back'
-    $missingSince = $null
-  }
-
-  $liveHandle = [IntPtr]$live.MainWindowHandle
-  $values = Get-PlacementValues $liveHandle
-  if ($null -eq $values) {
-    Start-Sleep -Milliseconds $POLL_MS
-    continue
-  }
-
-  # The monitor belongs in the signature: a window can move to another screen without its
-  # saved rectangle changing, and that event still has to be persisted.
-  $monitorNow = Get-MonitorWorkArea $liveHandle
-  $signature = "$($values.x)|$($values.y)|$($values.w)|$($values.h)|$($values.maximized)|$($monitorNow.x)|$($monitorNow.y)|$($monitorNow.w)|$($monitorNow.h)"
-  if ($signature -ne $lastSignature) {
-    $lastSignature = $signature
-    $stableSince = Get-Date
-  } elseif ($null -ne $stableSince -and ((Get-Date) - $stableSince).TotalMilliseconds -ge $SETTLE_MS) {
-    Save-Placement $liveHandle $values $monitorNow
-    $stableSince = $null
-  }
-
   } catch {
     Write-Log ("exit: unhandled error: {0}" -f $_.Exception.Message)
     break
   }
-  Start-Sleep -Milliseconds $POLL_MS
+
+  Start-Sleep -Milliseconds 200
 }
+
+if ($hook -ne [IntPtr]::Zero) { [void][DshWinKeeper]::UnhookWinEvent($hook) }
