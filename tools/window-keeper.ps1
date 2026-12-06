@@ -88,26 +88,32 @@ $SW_SHOWMAXIMIZED = 3
 # tells them apart without depending on a localized title.
 $MIN_MAIN_WIDTH = 900
 $SETTLE_MS = 1000
+
 # Position changes arrive as events instead of being polled.
 $EVENT_OBJECT_LOCATIONCHANGE = 0x800B
 $WINEVENT_OUTOFCONTEXT = 0x0000
 $WM_QUIT = 0x0012
 $PM_REMOVE = 0x0001
-# Checking that the window still exists is not position polling: it reads only the handle.
+
+# How often the message queue is drained. Events are queued by the system in the meantime, so a
+# long interval delays delivery but never loses one; the settle check simply runs on the same
+# tick. Window liveness is checked on its own slower schedule below.
+$PUMP_MS = 1000
+
 # Elapsed time for settle checks.
 #
-# Not [Environment]::TickCount64: this script runs under powershell.exe (Windows PowerShell
-# 5.1, .NET Framework), where that member does not exist and silently yields $null. Because
-# `$null -ne 0` is true, the "an event arrived" test passed while the arithmetic produced 0,
-# so the settle threshold was never reached and nothing was ever saved. Stopwatch exists on
-# both runtimes and is monotonic.
+# Not [Environment]::TickCount64: this script runs under powershell.exe (Windows PowerShell 5.1,
+# .NET Framework), where that member does not exist and silently yields $null. Because
+# `$null -ne 0` is true, the "an event arrived" test passed while the arithmetic produced 0, so
+# the settle threshold was never reached and nothing was ever saved. Stopwatch exists on both
+# runtimes and is monotonic.
 $script:clock = [System.Diagnostics.Stopwatch]::StartNew()
 
+# Liveness reads only the window handle, never the placement.
 $LIVENESS_MS = 3000
 # Safety net for a host where the hook never fires (remote session, odd shell): reconcile once
 # a minute. Cheap, and it keeps the recorder from going silently dead.
 $RECONCILE_MS = 60000
-$POLL_MS = 1000
 
 # Append one line to the diagnostic log when one was requested.
 function Write-Log([string] $message) {
@@ -452,7 +458,7 @@ while ($true) {
     break
   }
 
-  Start-Sleep -Milliseconds 200
+  Start-Sleep -Milliseconds $PUMP_MS
 }
 
 if ($hook -ne [IntPtr]::Zero) { [void][DshWinKeeper]::UnhookWinEvent($hook) }
