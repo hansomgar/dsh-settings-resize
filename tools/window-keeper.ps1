@@ -35,6 +35,12 @@ param(
   [string] $Mode = 'restore',
   [int] $TimeoutSeconds = 60,
   [string] $StatePath = (Join-Path $env:LOCALAPPDATA 'dsh-window-keeper\state.json'),
+  # Optional diagnostic log; unset in normal runs.
+  [string] $LogPath,
+  # How long the window may be missing before the keeper stops. DSH recreates its window
+  # handle when a session reloads or the renderer restarts, and a short gap is normal — treating
+  # one failed lookup as "the app closed" is what stopped the recorder from ever updating again.
+  [int] $GoneGraceSeconds = 600,
   [switch] $ApplyOnly
 )
 
@@ -76,6 +82,24 @@ $SW_SHOWMAXIMIZED = 3
 $MIN_MAIN_WIDTH = 900
 $SETTLE_MS = 1000
 $POLL_MS = 1000
+
+# Append one line to the diagnostic log when one was requested.
+function Write-Log([string] $message) {
+  if ([string]::IsNullOrEmpty($LogPath)) { return }
+  try {
+    $stamp = (Get-Date).ToString('HH:mm:ss.fff')
+    "$stamp pid=$PID $message" | Add-Content -LiteralPath $LogPath -Encoding utf8
+  } catch {
+    # Logging must never break the keeper.
+  }
+}
+
+# Whether any DSH process is still alive. A missing window with a live
+# process means the handle is being rebuilt, not that the app closed.
+function Test-DshRunning {
+  $any = Get-Process -Name 'DeepSeek Harness' -ErrorAction SilentlyContinue
+  return ($null -ne $any)
+}
 
 function Get-MainWindow {
   $proc = Get-Process -Name 'DeepSeek Harness' -ErrorAction SilentlyContinue |
@@ -125,9 +149,9 @@ function Get-MonitorWorkArea([IntPtr] $handle) {
   }
 }
 
-function Save-Placement([IntPtr] $handle, [object] $values) {
+function Save-Placement([IntPtr] $handle, [object] $values, [object] $monitor) {
   try {
-    $monitor = Get-MonitorWorkArea $handle
+    if ($null -eq $monitor) { $monitor = Get-MonitorWorkArea $handle }
     $state = [pscustomobject]@{
       x         = $values.x
       y         = $values.y
@@ -268,7 +292,11 @@ while ((Get-Date) -lt $deadline) {
   }
   Start-Sleep -Milliseconds 300
 }
-if ($null -eq $proc) { exit 0 }
+if ($null -eq $proc) {
+  Write-Log 'exit: window never became visible'
+  exit 0
+}
+Write-Log ("found window hwnd={0}" -f $proc.MainWindowHandle)
 
 # Let the shell finish the frame it is building before moving it.
 Start-Sleep -Milliseconds 250
@@ -285,22 +313,56 @@ if ($ApplyOnly) { exit 0 }
 $lastSignature = $null
 $stableSince = $null
 
+$missingSince = $null
+
 while ($true) {
+  try {
   $live = Get-MainWindow
-  if ($null -eq $live) { break }
+  if ($null -eq $live) {
+    # A transient gap is normal while DSH rebuilds its window; only give up when the app is
+    # genuinely gone or the gap has lasted far longer than any reload.
+    if ($null -eq $missingSince) {
+      $missingSince = Get-Date
+      Write-Log 'window lookup failed; starting grace'
+    }
+    if (-not (Test-DshRunning)) {
+      Write-Log 'exit: no DSH process remains'
+      break
+    }
+    if (((Get-Date) - $missingSince).TotalSeconds -ge $GoneGraceSeconds) {
+      Write-Log ("exit: window missing for {0}s" -f $GoneGraceSeconds)
+      break
+    }
+    Start-Sleep -Milliseconds $POLL_MS
+    continue
+  }
+  if ($null -ne $missingSince) {
+    Write-Log 'window is back'
+    $missingSince = $null
+  }
 
   $liveHandle = [IntPtr]$live.MainWindowHandle
   $values = Get-PlacementValues $liveHandle
-  if ($null -eq $values) { break }
+  if ($null -eq $values) {
+    Start-Sleep -Milliseconds $POLL_MS
+    continue
+  }
 
-  $signature = "$($values.x)|$($values.y)|$($values.w)|$($values.h)|$($values.maximized)"
+  # The monitor belongs in the signature: a window can move to another screen without its
+  # saved rectangle changing, and that event still has to be persisted.
+  $monitorNow = Get-MonitorWorkArea $liveHandle
+  $signature = "$($values.x)|$($values.y)|$($values.w)|$($values.h)|$($values.maximized)|$($monitorNow.x)|$($monitorNow.y)|$($monitorNow.w)|$($monitorNow.h)"
   if ($signature -ne $lastSignature) {
     $lastSignature = $signature
     $stableSince = Get-Date
   } elseif ($null -ne $stableSince -and ((Get-Date) - $stableSince).TotalMilliseconds -ge $SETTLE_MS) {
-    Save-Placement $liveHandle $values
+    Save-Placement $liveHandle $values $monitorNow
     $stableSince = $null
   }
 
+  } catch {
+    Write-Log ("exit: unhandled error: {0}" -f $_.Exception.Message)
+    break
+  }
   Start-Sleep -Milliseconds $POLL_MS
 }
