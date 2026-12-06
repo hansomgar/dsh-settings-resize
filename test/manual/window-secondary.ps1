@@ -50,7 +50,7 @@ $cb = [Rg.A+EnumProc]{
 $h = $script:hwnd
 if ($h -eq [IntPtr]::Zero) { Write-Host 'SKIP  DSH window not running'; exit 0 }
 
-$keeper = Join-Path (Split-Path -Parent (Split-Path -Parent $PSScriptRoot)) 'tools\window-keeper.ps1'
+$keeper = Join-Path (Split-Path -Parent (Split-Path -Parent $PSScriptRoot)) 'tools\window-keeper.exe'
 $state = Join-Path $env:LOCALAPPDATA 'dsh-window-keeper\state.json'
 
 # Saved record: maximized on the secondary monitor, in workspace coordinates.
@@ -76,7 +76,7 @@ Start-Sleep -Milliseconds 700
 $startScreen = [System.Windows.Forms.Screen]::FromHandle($h)
 Write-Host ("start : {0} maximized={1}" -f $startScreen.DeviceName, [Rg.A]::IsZoomed($h))
 
-& powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $keeper -Mode $Mode -ApplyOnly
+& $keeper -Mode $Mode -ApplyOnly
 Start-Sleep -Milliseconds 1500
 
 $endScreen = [System.Windows.Forms.Screen]::FromHandle($h)
