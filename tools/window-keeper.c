@@ -39,6 +39,9 @@
 #define LIVENESS_MS    3000
 #define RECONCILE_MS   60000
 
+/* Rotate the diagnostic log past this size; see rotate_log_if_needed. */
+#define LOG_MAX_BYTES  (64 * 1024)
+
 #define DEFAULT_TIMEOUT_SECONDS 60
 #define DEFAULT_GONE_GRACE_SECONDS 600
 
@@ -67,8 +70,29 @@ static ULONGLONG now_ms(void) {
   return GetTickCount64() - g_startTick;
 }
 
+/*
+ * Rotate the diagnostic log once it passes LOG_MAX_BYTES.
+ *
+ * The log is only written when -LogPath is passed, so it is diagnostic rather than routine — but
+ * a long-running session with a chatty window could still fill a disk over weeks. One previous
+ * generation is kept as <path>.old, which is enough to compare "what happened last time".
+ */
+static void rotate_log_if_needed(void) {
+  WIN32_FILE_ATTRIBUTE_DATA info;
+  if (!GetFileAttributesExW(g_logPath, GetFileExInfoStandard, &info)) return;
+  ULONGLONG size = ((ULONGLONG)info.nFileSizeHigh << 32) | info.nFileSizeLow;
+  if (size < LOG_MAX_BYTES) return;
+
+  wchar_t rotated[MAX_PATH];
+  _snwprintf(rotated, MAX_PATH - 1, L"%s.old", g_logPath);
+  rotated[MAX_PATH - 1] = L'\0';
+  DeleteFileW(rotated);
+  MoveFileW(g_logPath, rotated);
+}
+
 static void log_line(const char *fmt, ...) {
   if (!g_logEnabled) return;
+  rotate_log_if_needed();
   /*
    * Narrow stream on purpose: opening with ccs=UTF-8 makes the stream wide, and mixing a wide
    * timestamp with narrow vfprintf on the same stream is undefined — the log came out with

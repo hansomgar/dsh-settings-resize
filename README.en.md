@@ -22,6 +22,7 @@ The UI is bilingual and follows the active DSH language (Chinese or English).
   - **Keep the DSH default** — the window is left alone.
 - **Both position-aware options remember the secondary monitor**, because the placement is stored in workspace coordinates rather than screen pixels.
 - The window work is done by a small native helper (`tools/window-keeper.exe`, built from `tools/window-keeper.c`); apart from that single restore it only reads the window, so resizing or moving by hand is never fought with. Placement is tracked through system window events, so the window is read only when it actually moves. It holds about 5 MB of working set.
+- **Built-in fallback**: if that executable is deleted or blocked by an antivirus, the plugin switches to the PowerShell version in the same folder (`tools/window-keeper.ps1`). Behaviour is identical; only the footprint goes up to about 116 MB. Every switch is recorded in `%LOCALAPPDATA%\dsh-window-keeper\host.log`, which is capped at 64 KB and rotated to `host.log.old` so it cannot grow without bound.
 
 > Why a helper script: the DSH window belongs to the Electron process while plugin code runs in the DSH Host process, and no IPC channel exposes window geometry.
 - **Never overflows the screen**: width is capped at `100vw - 48px` and height at `100vh - 2 * max(24px, var(--dsh-frame-overlay-top, 24px))`, so shrinking the window clamps the dialog instead of spilling it off-screen.

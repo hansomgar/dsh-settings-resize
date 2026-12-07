@@ -742,7 +742,8 @@ html {
     "README.en.md",
     "tools/window-keeper.exe",
     "tools/window-keeper.c",
-    "tools/build-keeper.cjs"
+    "tools/build-keeper.cjs",
+    "tools/window-keeper.ps1"
   ],
   "peerDependencies": {
     "@deepseek-ai/schemastery": "*"
@@ -799,6 +800,8 @@ html {
  * the plugin restores the picker without touching any stored configuration.
  */
 import { spawn } from 'node:child_process'
+import fs from 'node:fs'
+import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import z from '@deepseek-ai/schemastery'
 
@@ -996,7 +999,103 @@ function readWindowMode(settings) {
   return 'restore'
 }
 
-function startWindowKeeper(mode) {
+/** How long a freshly spawned helper must stay alive to count as started. */
+const HELPER_PROBE_MS = 2000
+
+/**
+ * Spawn one helper and report whether it is still running a moment later.
+ *
+ * A keeper that started correctly keeps running: it waits (up to a minute) for the DSH window to
+ * appear, then stays for the session. So "still alive after a short probe" is the success signal.
+ * A blocked or removed executable fails differently and all of these land on failure:
+ *
+ *   - refused by AppLocker / EDR      -> spawn emits 'error' (EACCES / EPERM)
+ *   - deleted by an antivirus         -> spawn emits 'error' (ENOENT)
+ *   - launched, then killed at once   -> 'exit' arrives before the probe elapses
+ *
+ * @param file - executable or command to run.
+ * @param args - its arguments.
+ * @returns whether the helper appears to be running.
+ */
+function startHelper(file, args) {
+  return new Promise((resolve) => {
+    let settled = false
+    const settle = (ok) => {
+      if (settled) return
+      settled = true
+      resolve(ok)
+    }
+
+    let child
+    try {
+      child = spawn(file, args, { stdio: 'ignore', windowsHide: true })
+    } catch {
+      settle(false)
+      return
+    }
+
+    child.on('error', () => settle(false))
+    child.on('exit', () => settle(false))
+
+    setTimeout(() => {
+      // No 'error' and no 'exit' in the probe window: the keeper is up.
+      if (!settled) {
+        child.unref()
+        settle(true)
+      }
+    }, HELPER_PROBE_MS)
+  })
+}
+
+/** Rotate the keeper log once it grows past this size. */
+const KEEPER_LOG_MAX_BYTES = 64 * 1024
+
+/**
+ * Append one line to the keeper log so a failed startup can be diagnosed.
+ *
+ * The log is capped: every start writes a line or two, so an unbounded file would grow forever
+ * without ever being read. When it passes the cap it is rotated to `host.log.old` — one previous
+ * generation is enough for "which helper ran last time", and it keeps the folder at two small
+ * files instead of an ever-growing one.
+ *
+ * @param message - line to record.
+ */
+function logKeeper(message) {
+  try {
+    // Prefer LOCALAPPDATA, which is what the helper itself uses for its state file.
+    const base = process.env.LOCALAPPDATA || process.env.TEMP || '.'
+    const folder = path.join(base, 'dsh-window-keeper')
+    if (!fs.existsSync(folder)) fs.mkdirSync(folder, { recursive: true })
+
+    const file = path.join(folder, 'host.log')
+    try {
+      if (fs.existsSync(file) && fs.statSync(file).size >= KEEPER_LOG_MAX_BYTES) {
+        const rotated = path.join(folder, 'host.log.old')
+        fs.rmSync(rotated, { force: true })
+        fs.renameSync(file, rotated)
+      }
+    } catch {
+      // A rotation failure must not stop the line below from being written.
+    }
+
+    const stamp = new Date().toISOString()
+    fs.appendFileSync(file, stamp + ' ' + message + '\n', 'utf8')
+  } catch {
+    // Diagnostics must never break the plugin.
+  }
+}
+
+/**
+ * Start the window keeper, preferring the native helper and falling back to PowerShell.
+ *
+ * The native executable is the normal path: about 5 MB of working set against about 116 MB for
+ * the script. It is also the path an antivirus or an application-control policy is most likely to
+ * block, because it is an unsigned executable that installs a window hook — so a script fallback
+ * is what keeps the feature working instead of silently doing nothing.
+ *
+ * @param mode - restore | maximize | native.
+ */
+async function startWindowKeeper(mode) {
   if (process.platform !== 'win32') return
 
   /*
@@ -1018,27 +1117,36 @@ function startWindowKeeper(mode) {
   if (guard !== undefined && guard[key] === true) return
   if (guard !== undefined) guard[key] = true
 
-  let helper
+  const chosen = typeof mode === 'string' && mode.length > 0 ? mode : 'restore'
+
+  let nativeHelper
+  let scriptHelper
   try {
-    helper = fileURLToPath(new URL('../tools/window-keeper.exe', import.meta.url))
+    nativeHelper = fileURLToPath(new URL('../tools/window-keeper.exe', import.meta.url))
+    scriptHelper = fileURLToPath(new URL('../tools/window-keeper.ps1', import.meta.url))
   } catch {
     return
   }
 
-  try {
-    // The native helper owns no console: windowsHide plus stdio ignore keeps it invisible, and it
-    // exits on its own when the window closes.
-    const child = spawn(
-      helper,
-      ['-Mode', typeof mode === 'string' && mode.length > 0 ? mode : 'restore'],
-      { stdio: 'ignore', windowsHide: true },
-    )
-    // A failed child is silent: an unrestored window is not an error worth surfacing.
-    child.on('error', () => {})
-    child.unref()
-  } catch {
-    // A blocked spawn must never break the plugin.
+  if (await startHelper(nativeHelper, ['-Mode', chosen])) {
+    logKeeper('native helper started mode=' + chosen)
+    return
   }
+  logKeeper('native helper failed; falling back to the PowerShell script')
+
+  const started = await startHelper('powershell.exe', [
+    '-NoProfile',
+    '-NonInteractive',
+    '-WindowStyle',
+    'Hidden',
+    '-ExecutionPolicy',
+    'Bypass',
+    '-File',
+    scriptHelper,
+    '-Mode',
+    chosen,
+  ])
+  logKeeper(started ? 'script fallback started mode=' + chosen : 'both helpers failed')
 }
 
 export function apply(ctx) {
@@ -1051,7 +1159,9 @@ export function apply(ctx) {
   // hot reload does not spawn a second helper.
   ctx.effect(
     () => {
-      startWindowKeeper(readWindowMode(settings))
+      // Deliberately not awaited: startup must not block on a helper probe. A rejected promise
+      // here would be an unhandled rejection, so it is drained explicitly.
+      startWindowKeeper(readWindowMode(settings)).catch(() => {})
       return () => {}
     },
     'dsh-settings-resize: window keeper',
