@@ -1041,7 +1041,115 @@ function readWindowMode(settings) {
  * @param settings - the settings service.
  * @returns whether a model selection should switch Team mode on.
  */
-function readAutoEnableTeam(settings) {
+/**
+ * List the namespaces describe() reports, for diagnosing a settings lookup that misses.
+ *
+ * @param settings - the settings service.
+ * @returns a compact "ns=value" summary.
+ */
+/**
+ * Read this plugin's own raw config through the config editor.
+ *
+ * Settings.describe() only reports the built-in entries: every third-party plugin row is
+ * skipped by its fiber-state filter, so describe() can never see this plugin's own switches.
+ * The config editor addresses every profile row, which is what an ordinary plugin uses.
+ *
+ * @param ctx - the plugin context.
+ * @returns a compact summary of this entry's values.
+ */
+/**
+ * Summarise the config object the loader passed in.
+ *
+ * @param config - apply's second argument.
+ * @returns a compact "key=value" list, or a marker when it is absent.
+ */
+function configKeys(config) {
+  if (config === undefined) return 'undefined'
+  if (config === null) return 'null'
+  if (typeof config !== 'object') return typeof config
+  try {
+    return Object.keys(config)
+      .map((key) => key + '=' + String(config[key]))
+      .join('|')
+  } catch {
+    return 'unreadable'
+  }
+}
+
+/**
+ * Read this plugin's own switch through the config editor.
+ *
+ * @param ctx - the plugin context.
+ * @returns the stored boolean, or undefined when the editor cannot answer.
+ */
+function readViaConfigEditor(ctx) {
+  try {
+    const editor = ctx.get('configEditor')
+    if (editor === undefined || editor === null) return undefined
+    const row = editor
+      .configuration()
+      .find((entry) => (entry?.entry?.options?.id ?? entry?.entry?.id) === name)
+    if (row === undefined) return undefined
+    const merged = { ...(row.inherited ?? {}), ...(row.override ?? {}) }
+    const value = merged.autoEnableTeam
+    return typeof value === 'boolean' ? value : undefined
+  } catch {
+    return undefined
+  }
+}
+
+function describeViaEditor(ctx) {
+  try {
+    const editor = ctx.get('configEditor')
+    if (editor === undefined || editor === null) return 'no-editor'
+    const rows = editor.configuration()
+    const mine = rows.filter((row) => {
+      const id = row?.entry?.options?.id ?? row?.entry?.id
+      return id === name
+    })
+    if (mine.length === 0) {
+      return 'not-found(total=' + rows.length + ',ids=' +
+        rows.map((r) => String(r?.entry?.options?.id ?? r?.entry?.id)).join('|') + ')'
+    }
+    const row = mine[0]
+    const merged = { ...(row.inherited ?? {}), ...(row.override ?? {}) }
+    return 'found(autoEnableTeam=' + String(merged.autoEnableTeam) + ')'
+  } catch (error) {
+    return 'error:' + String(error?.message ?? error)
+  }
+}
+
+function describeNs(settings) {
+  try {
+    const list = settings.describe()
+    if (!Array.isArray(list)) return 'not-an-array:' + typeof list
+    return list
+      .map((entry) => String(entry?.ns) + '=' + String(entry?.value?.autoEnableTeam))
+      .join(',')
+  } catch (error) {
+    return 'error:' + String(error?.message ?? error)
+  }
+}
+
+function readAutoEnableTeam(settings, config, ctx) {
+  /*
+   * Three sources, in order of reliability — measured, not assumed:
+   *
+   * 1. configEditor.configuration(): addresses every profile row and returned the real value on
+   *    this machine. This is the one that works.
+   * 2. apply's `config` argument: the loader passes the schemastery FIELD DESCRIPTORS here, so
+   *    `config.autoEnableTeam` is an object, not a boolean. Only a plain boolean counts.
+   * 3. settings.describe(): reports built-in entries only — none of the 14 third-party plugins
+   *    on this machine appear in it, so this can never see our own namespace.
+   */
+  const fromEditor = readViaConfigEditor(ctx)
+  if (fromEditor !== undefined) return fromEditor
+
+  if (config !== undefined && config !== null && typeof config === 'object') {
+    if (config.autoEnableTeam === true) return true
+    if (config.autoEnableTeam === false) return false
+  }
+
   try {
     const descriptor = settings.describe().find((entry) => entry.ns === name)
     return descriptor?.value?.autoEnableTeam === true
@@ -1236,11 +1344,16 @@ async function startWindowKeeper(mode) {
   logKeeper(started ? 'script fallback started mode=' + chosen : 'both helpers failed')
 }
 
-export function apply(ctx) {
+export function apply(ctx, config) {
   // Both are declared dependencies, so the loader guarantees them before this runs. No early
   // return: a silent no-op here is what made the switches store state that never applied.
   const settings = ctx.settings
   const registry = liveRegistry(ctx)
+  logKeeper(
+    'auto-team: apply started, keys=' + configKeys(config) + ' live=' + String(readAutoEnableTeam(settings, config, ctx)) +
+      ' describe=' + describeNs(settings) +
+      ' configEditor=' + describeViaEditor(ctx),
+  )
 
   // Startup side effect: restore the saved placement, then keep recording it. Guarded so a
   // hot reload does not spawn a second helper.
@@ -1331,6 +1444,7 @@ export function apply(ctx) {
     () => {
       /** Session -> whether Team mode is currently on. */
       const known = new Map()
+      logKeeper('auto-team: listener installed')
 
       /*
        * A Map keyed by the session object keeps that session alive for as long as the plugin
@@ -1349,14 +1463,25 @@ export function apply(ctx) {
         }
         if (event.type !== 'model/selection') return
 
+        logKeeper('auto-team: saw model/selection on ' + String(session.header?.id))
         // A descendant inherits its root's mode and would be rejected if it tried to set one.
-        if (session.header?.parentSession !== undefined) return
-        if (!readAutoEnableTeam(settings)) return
-        if (readTeamEnabled(session, known)) return
+        if (session.header?.parentSession !== undefined) {
+          logKeeper('auto-team: skip, descendant session')
+          return
+        }
+        if (!readAutoEnableTeam(settings, config, ctx)) {
+          logKeeper('auto-team: skip, switch is off')
+          return
+        }
+        if (readTeamEnabled(session, known)) {
+          logKeeper('auto-team: skip, team already on')
+          return
+        }
 
         try {
           session.append('team/mode', { enabled: true })
           known.set(session, true)
+          logKeeper('auto-team: appended team/mode enabled')
           // Durability is the session's own concern; a failure here must not surface as an
           // unhandled rejection, and the append above still takes effect.
           Promise.resolve(ctx.sessions.flush(session)).catch(() => {})

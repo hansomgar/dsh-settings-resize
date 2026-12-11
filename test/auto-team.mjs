@@ -35,7 +35,8 @@ function slice(from, to) {
   return source.slice(start, end + to.length)
 }
 
-const readAutoEnableTeam = slice('function readAutoEnableTeam(settings) {', '\n}')
+const readAutoEnableTeam = slice('function readAutoEnableTeam(settings, config, ctx) {', '\n}')
+const readViaConfigEditor = slice('function readViaConfigEditor(ctx) {', '\n}')
 const readTeamEnabled = slice('function readTeamEnabled(session, known) {', '\n}')
 const scanConst = slice('const TEAM_SCAN_EVENTS =', '\n')
 
@@ -51,11 +52,14 @@ const listener = source.slice(listenerStart, listenerEnd + '\n      })'.length)
 
 const harness = `
   const name = 'dsh-settings-resize'
+  // Diagnostics are irrelevant here; the real one writes to host.log.
+  const logKeeper = () => {}
   ${scanConst}
+  ${readViaConfigEditor}
   ${readAutoEnableTeam}
   ${readTeamEnabled}
 
-  function install(ctx, settings) {
+  function install(ctx, settings, config) {
     const known = new Map()
     ${listener}
   }
@@ -93,14 +97,30 @@ function scenario({ autoEnable }) {
   const settings = {
     describe: () => [{ ns: 'dsh-settings-resize', value: { autoEnableTeam: autoEnable } }],
   }
+  /*
+   * The switch is read through configEditor — settings.describe() never reports a third-party
+   * plugin and apply's config argument holds field descriptors, both measured on the real host.
+   */
   const ctx = {
     on: (event, handler) => {
       if (event === 'session/event') handlers.push(handler)
       return () => {}
     },
     sessions: { flush: async () => true },
+    get: (key) =>
+      key === 'configEditor'
+        ? {
+            configuration: () => [
+              {
+                entry: { options: { id: 'dsh-settings-resize' } },
+                inherited: {},
+                override: { autoEnableTeam: autoEnable },
+              },
+            ],
+          }
+        : undefined,
   }
-  install(ctx, settings)
+  install(ctx, settings, undefined)
   return handlers
 }
 
@@ -185,8 +205,13 @@ check(
 check('disposing the plugin clears the memory', /known\.clear\(\)/.test(source))
 
 check('the Host half listens on session/event', /ctx\.on\('session\/event'/.test(source))
+check('the switch is read through the config editor', /function readViaConfigEditor/.test(source))
+check('apply receives the loader config', /export function apply\(ctx, config\)/.test(source))
 check('it appends team/mode enabled', /session\.append\('team\/mode', \{ enabled: true \}\)/.test(source))
-check('it skips descendant sessions', /parentSession !== undefined\) return/.test(source))
+check(
+  'it skips descendant sessions',
+  /if \(session\.header\?\.parentSession !== undefined\)/.test(source),
+)
 
 console.log()
 if (results.every(Boolean)) console.log('ALL AUTO-TEAM CHECKS PASSED')
