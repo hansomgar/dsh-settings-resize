@@ -662,6 +662,7 @@ window.__ModuleLoader__.load({
                   const next = !autoTeam
                   setAutoTeam(next)
                   setTeamBusy(true)
+                  setNotice('')
                   try {
                     await writeAutoEnableTeam(configForms, remote, next)
                   } catch (error) {
@@ -676,6 +677,11 @@ window.__ModuleLoader__.load({
               h('span', null),
             ),
           ),
+          // Without this the failure above would be silent: the switch would flip back with no
+          // explanation of why the preference was not saved.
+          notice === ''
+            ? null
+            : h('div', { className: 'dsh-settings-resize-notice', role: 'status' }, notice),
         ),
       )
     }

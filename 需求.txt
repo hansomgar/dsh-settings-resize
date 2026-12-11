@@ -1332,7 +1332,17 @@ export function apply(ctx) {
       /** Session -> whether Team mode is currently on. */
       const known = new Map()
 
-      return ctx.on('session/event', (session, event) => {
+      /*
+       * A Map keyed by the session object keeps that session alive for as long as the plugin
+       * runs. Sessions are created and discarded constantly, so the entry has to go when the
+       * session does — otherwise this is a slow leak proportional to how many conversations the
+       * user opens.
+       */
+      const disposeOfSession = ctx.on('session/disposed', (session) => {
+        known.delete(session)
+      })
+
+      const disposeOfEvent = ctx.on('session/event', (session, event) => {
         if (event.type === 'team/mode') {
           if (typeof event.data?.enabled === 'boolean') known.set(session, event.data.enabled)
           return
@@ -1355,6 +1365,20 @@ export function apply(ctx) {
           known.delete(session)
         }
       })
+
+      return () => {
+        try {
+          disposeOfEvent()
+        } catch {
+          // Already disposed with the fiber.
+        }
+        try {
+          disposeOfSession()
+        } catch {
+          // Already disposed with the fiber.
+        }
+        known.clear()
+      }
     },
     'dsh-settings-resize: auto-enable agent teams',
   )
@@ -2132,6 +2156,7 @@ window.__ModuleLoader__.load({
                   const next = !autoTeam
                   setAutoTeam(next)
                   setTeamBusy(true)
+                  setNotice('')
                   try {
                     await writeAutoEnableTeam(configForms, remote, next)
                   } catch (error) {
@@ -2146,6 +2171,11 @@ window.__ModuleLoader__.load({
               h('span', null),
             ),
           ),
+          // Without this the failure above would be silent: the switch would flip back with no
+          // explanation of why the preference was not saved.
+          notice === ''
+            ? null
+            : h('div', { className: 'dsh-settings-resize-notice', role: 'status' }, notice),
         ),
       )
     }

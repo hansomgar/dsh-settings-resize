@@ -39,12 +39,15 @@ const readAutoEnableTeam = slice('function readAutoEnableTeam(settings) {', '\n}
 const readTeamEnabled = slice('function readTeamEnabled(session, known) {', '\n}')
 const scanConst = slice('const TEAM_SCAN_EVENTS =', '\n')
 
-// The listener itself: from `return ctx.on('session/event'` to its closing `})`.
-const listenerStart = source.indexOf("return ctx.on('session/event'")
+// The listener itself: from its `ctx.on('session/event', (session, event) => {` anchor to
+// the closing `})` on its own line.
+const listenerStart = source.indexOf("ctx.on('session/event', (session, event) => {")
 if (listenerStart < 0) throw new Error('listener anchor not found')
 const listenerEnd = source.indexOf('\n      })', listenerStart)
 if (listenerEnd < 0) throw new Error('listener end not found')
-const listener = source.slice(listenerStart + 'return '.length, listenerEnd + '\n      })'.length)
+const listener = source.slice(listenerStart, listenerEnd + '\n      })'.length)
+  // The harness calls this as a bare statement; turn the assignment form into a call.
+  .replace(/^ctx\.on\(/, 'return ctx.on(')
 
 const harness = `
   const name = 'dsh-settings-resize'
@@ -172,6 +175,15 @@ const fire = (handlers, session, type, data = {}) => {
 }
 
 // --- 7. the source keeps the shape this test depends on ------------------------------
+// --- 8. the per-session memory is released with the session --------------------------
+// A Map keyed by the session object keeps it alive; without a session/disposed handler this
+// grows with every conversation the user opens.
+check(
+  'the per-session memory is cleared when a session is disposed',
+  /ctx\.on\('session\/disposed'/.test(source) && /known\.delete\(session\)/.test(source),
+)
+check('disposing the plugin clears the memory', /known\.clear\(\)/.test(source))
+
 check('the Host half listens on session/event', /ctx\.on\('session\/event'/.test(source))
 check('it appends team/mode enabled', /session\.append\('team\/mode', \{ enabled: true \}\)/.test(source))
 check('it skips descendant sessions', /parentSession !== undefined\) return/.test(source))
