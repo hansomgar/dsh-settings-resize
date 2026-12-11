@@ -126,15 +126,22 @@ function scenario({ autoEnable }) {
   return handlers
 }
 
-const fire = (handlers, session, type, data = {}) => {
+/**
+ * Deliver one event and wait for the plugin's deferred append to land.
+ *
+ * The plugin always defers (dsh-session refuses a re-entrant append, and there is no public flag
+ * to test first), so every assertion needs one tick of slack.
+ */
+const fire = async (handlers, session, type, data = {}) => {
   for (const handler of handlers) handler(session, { type, data })
+  await new Promise((resolve) => setTimeout(resolve, 10))
 }
 
 // --- 1. switch on, root session, Team off -> appends --------------------------------
 {
   const handlers = scenario({ autoEnable: true })
   const session = makeSession({})
-  fire(handlers, session, 'model/selection', { provider: 'p', model: 'm' })
+  await fire(handlers, session, 'model/selection', { provider: 'p', model: 'm' })
   check(
     'a root session gets team/mode enabled on model selection',
     session.appended.length === 1 &&
@@ -148,7 +155,7 @@ const fire = (handlers, session, type, data = {}) => {
 {
   const handlers = scenario({ autoEnable: false })
   const session = makeSession({})
-  fire(handlers, session, 'model/selection', { provider: 'p', model: 'm' })
+  await fire(handlers, session, 'model/selection', { provider: 'p', model: 'm' })
   check('with the switch off nothing is appended', session.appended.length === 0)
 }
 
@@ -156,7 +163,7 @@ const fire = (handlers, session, type, data = {}) => {
 {
   const handlers = scenario({ autoEnable: true })
   const child = makeSession({ parent: 'root' })
-  fire(handlers, child, 'model/selection', { provider: 'p', model: 'm' })
+  await fire(handlers, child, 'model/selection', { provider: 'p', model: 'm' })
   check('a descendant session is left alone', child.appended.length === 0)
 }
 
@@ -164,7 +171,7 @@ const fire = (handlers, session, type, data = {}) => {
 {
   const handlers = scenario({ autoEnable: true })
   const session = makeSession({ tail: [{ type: 'team/mode', data: { enabled: true }, seq: 1 }] })
-  fire(handlers, session, 'model/selection', { provider: 'p', model: 'm' })
+  await fire(handlers, session, 'model/selection', { provider: 'p', model: 'm' })
   check('a session with Team already on gets no duplicate event', session.appended.length === 0)
 }
 
@@ -172,8 +179,8 @@ const fire = (handlers, session, type, data = {}) => {
 {
   const handlers = scenario({ autoEnable: true })
   const session = makeSession({})
-  fire(handlers, session, 'model/selection', { provider: 'p', model: 'm' })
-  fire(handlers, session, 'model/selection', { provider: 'p', model: 'm2' })
+  await fire(handlers, session, 'model/selection', { provider: 'p', model: 'm' })
+  await fire(handlers, session, 'model/selection', { provider: 'p', model: 'm2' })
   check(
     'picking a second model does not append a second time',
     session.appended.length === 1,
@@ -185,10 +192,10 @@ const fire = (handlers, session, type, data = {}) => {
 {
   const handlers = scenario({ autoEnable: true })
   const session = makeSession({})
-  fire(handlers, session, 'model/selection', { provider: 'p', model: 'm' })
+  await fire(handlers, session, 'model/selection', { provider: 'p', model: 'm' })
   const before = session.appended.length
-  fire(handlers, session, 'team/mode', { enabled: false })
-  fire(handlers, session, 'model/selection', { provider: 'p', model: 'm3' })
+  await fire(handlers, session, 'team/mode', { enabled: false })
+  await fire(handlers, session, 'model/selection', { provider: 'p', model: 'm3' })
   check(
     'a manual off is followed by one re-enable on the next pick',
     session.appended.length === before + 1,
@@ -206,21 +213,27 @@ check(
 )
 check('disposing the plugin clears the memory', /known\.clear\(\)/.test(source))
 
-// --- 7. a re-entrant append is deferred, not attempted inside the dispatch -------------
+// --- 7. the append never happens inside the dispatch --------------------------------
+// dsh-session's publicationEntry() rejects a re-entrant append and there is no public flag to
+// test first, so the plugin defers unconditionally. This asserts both halves of that: nothing
+// lands synchronously, and exactly one append lands on the next tick.
 {
   const handlers = scenario({ autoEnable: true })
   const session = makeSession({ publishing: true })
-  fire(handlers, session, 'model/selection', { provider: 'p', model: 'm' })
+
+  // Dispatch synchronously, without the helper's tick of slack.
+  for (const handler of handlers) {
+    handler(session, { type: 'model/selection', data: { provider: 'p', model: 'm' } })
+  }
   check(
-    'nothing is appended synchronously while a batch is being published',
+    'nothing is appended synchronously while the event is being dispatched',
     session.appended.length === 0,
     JSON.stringify(session.appended),
   )
 
-  // The deferred call runs on a later tick; wait for it.
   await new Promise((resolve) => setTimeout(resolve, 10))
   check(
-    'the deferred append lands once the publication has finished',
+    'exactly one append lands on the next tick',
     session.appended.length === 1 && session.appended[0].type === 'team/mode',
     JSON.stringify(session.appended),
   )
