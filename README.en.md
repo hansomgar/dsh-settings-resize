@@ -28,6 +28,7 @@ The UI is bilingual and follows the active DSH language (Chinese or English).
 - **Never overflows the screen**: width is capped at `100vw - 48px` and height at `100vh - 2 * max(24px, var(--dsh-frame-overlay-top, 24px))`, so shrinking the window clamps the dialog instead of spilling it off-screen.
 - **Scoped to the Settings dialog**: every rule is keyed on `[data-shortcut-modal="settings"]`; other dialogs, panels and pages are untouched.
 - **Model switches**: inside each provider card on **Settings → Models**, below its model list. Turning a model off removes it from the **conversation model picker** only — the Settings page keeps listing it with a "Hidden" badge, and it can be turned back on at any time. Turning off every model of a provider also removes that provider from the picker.
+- **Enable Agent Teams after picking a model**: a switch at the bottom of **Settings → Models**. When on, picking any model in a conversation also switches on "Enable agent team collaboration" in the model menu; turn it off to stop that. It applies to root sessions only — descendants inherit their root, and DSH does not let a descendant change its own Team mode.
 - **Cleanly removable**: the `<style>` element, all four CSS custom properties, the slot registrations and the locale dictionaries are created inside `ctx.effect` cleanups, so disabling or uninstalling restores the shipped dialog exactly and removes the model filter.
 
 ## Layout

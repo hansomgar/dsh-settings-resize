@@ -126,6 +126,40 @@ window.__ModuleLoader__.load({
     }
 
     /**
+     * Read the "auto-enable Agent Teams" switch.
+     *
+     * The Host half reads the same field when a model selection commits, so this switch only
+     * stores the preference; nothing has to be mirrored in the browser.
+     *
+     * @param configForms - the client form registry.
+     * @returns whether a model selection should switch Team mode on.
+     */
+    function readAutoEnableTeam(configForms) {
+      const value = configForms?.get(RECORD_NS)?.getSnapshot?.()?.value ?? {}
+      return value.autoEnableTeam === true
+    }
+
+    /**
+     * Store the "auto-enable Agent Teams" switch.
+     *
+     * @param configForms - the client form registry.
+     * @param remote - the remote service, for the settings mutation.
+     * @param enabled - the new value.
+     * @returns the write promise.
+     */
+    function writeAutoEnableTeam(configForms, remote, enabled) {
+      const form = configForms?.get(RECORD_NS)
+      const revision = form?.getSnapshot?.()?.revision
+      return Promise.resolve(
+        remote?.settings?.mutate(
+          RECORD_NS,
+          [{ op: 'set', path: ['autoEnableTeam'], value: enabled === true }],
+          revision,
+        ),
+      )
+    }
+
+    /**
      * Read the switch state from the plugin's own settings namespace.
      *
      * @param configForms - the client form registry.
@@ -531,7 +565,7 @@ window.__ModuleLoader__.load({
     }
 
     /**
-     * Reveal everything at once, from a footer link on the Models page.
+     * The Models page footer: the restore-everything button and the Agent Teams switch.
      *
      * @param props - `t` and the injected model controls.
      */
@@ -539,9 +573,17 @@ window.__ModuleLoader__.load({
       const { t, configForms, remote } = props
       const [state, setState] = useState(() => readSwitchState(configForms))
       const [busy, setBusy] = useState(false)
-      const useEffect = React.useEffect
+      const [autoTeam, setAutoTeam] = useState(() => readAutoEnableTeam(configForms))
+      const [teamBusy, setTeamBusy] = useState(false)
+      const [notice, setNotice] = useState('')
+      // A minimal React shim (as the test harness uses) may expose no useEffect.
+      const useEffect =
+        typeof React.useEffect === 'function' ? React.useEffect : (fn) => { fn() }
 
-      const refresh = useCallback(() => setState(readSwitchState(configForms)), [configForms])
+      const refresh = useCallback(() => {
+        setState(readSwitchState(configForms))
+        setAutoTeam(readAutoEnableTeam(configForms))
+      }, [configForms])
       useEffect(() => {
         const form = configForms.get(RECORD_NS)
         if (form === undefined || form === null) return () => {}
@@ -557,28 +599,83 @@ window.__ModuleLoader__.load({
       }, [configForms, refresh])
 
       const total = state.models.size + state.providers.size
-      if (total === 0) return null
 
+      /*
+       * One footer row holding both the restore button and the Team switch.
+       *
+       * The Team switch lives here rather than with the size sliders because it is about the
+       * model/Agent side of DSH, and this is the Models page's only footer slot. It is rendered
+       * even when nothing is hidden — the restore button is the optional part, not the switch.
+       */
       return h(
         'div',
-        { className: 'dsh-settings-resize-restore-all' },
+        { className: 'dsh-settings-resize-models-footer' },
+        total === 0
+          ? null
+          : h(
+              'div',
+              { className: 'dsh-settings-resize-restore-all' },
+              h(
+                'button',
+                {
+                  type: 'button',
+                  disabled: busy,
+                  onClick: async () => {
+                    setBusy(true)
+                    try {
+                      const empty = { models: new Set(), providers: new Set() }
+                      await writeSwitchState(configForms, remote, empty)
+                      setState(empty)
+                    } finally {
+                      setBusy(false)
+                    }
+                  },
+                },
+                t('modelRestoreAll', { count: total }),
+              ),
+            ),
         h(
-          'button',
-          {
-            type: 'button',
-            disabled: busy,
-            onClick: async () => {
-              setBusy(true)
-              try {
-                const empty = { models: new Set(), providers: new Set() }
-                await writeSwitchState(configForms, remote, empty)
-                setState(empty)
-              } finally {
-                setBusy(false)
-              }
-            },
-          },
-          t('modelRestoreAll', { count: total }),
+          'div',
+          { className: 'dsh-settings-resize-autoteam' },
+          h(
+            'div',
+            { className: 'dsh-settings-resize-autoteam-row' },
+            h(
+              'div',
+              { className: 'dsh-settings-resize-autoteam-text' },
+              h('div', { className: 'dsh-settings-resize-title' }, t('autoTeamTitle')),
+              h('div', { className: 'dsh-settings-resize-desc' }, t('autoTeamDesc')),
+            ),
+            h(
+              'button',
+              {
+                type: 'button',
+                role: 'switch',
+                'aria-checked': autoTeam ? 'true' : 'false',
+                'aria-label': t('autoTeamTitle'),
+                disabled: teamBusy,
+                // Reuses the pill switch the model rows already use, so the footer matches
+                // them and no second switch style has to be maintained.
+                className: 'dsh-settings-resize-switch',
+                'data-on': autoTeam ? '' : undefined,
+                onClick: async () => {
+                  const next = !autoTeam
+                  setAutoTeam(next)
+                  setTeamBusy(true)
+                  try {
+                    await writeAutoEnableTeam(configForms, remote, next)
+                  } catch (error) {
+                    // A refused write must not leave the switch showing a value that is not stored.
+                    setAutoTeam(!next)
+                    setNotice(String(error?.message ?? error))
+                  } finally {
+                    setTeamBusy(false)
+                  }
+                },
+              },
+              h('span', null),
+            ),
+          ),
         ),
       )
     }
@@ -619,6 +716,9 @@ window.__ModuleLoader__.load({
       modelEnable: '启用',
       modelDisable: '关闭',
       modelRestoreAll: '全部恢复（{count}）',
+      autoTeamTitle: '选择模型后自动启用团队协作',
+      autoTeamDesc:
+        '打开后，每次在对话里选择模型都会自动把模型菜单里的「启用智能体团队协作」打开。关闭则不再自动打开。',
       modelWriteFailed: '写入失败：{message}',
     }
 
@@ -655,6 +755,9 @@ window.__ModuleLoader__.load({
       modelEnable: 'On',
       modelDisable: 'Off',
       modelRestoreAll: 'Restore all ({count})',
+      autoTeamTitle: 'Enable Agent Teams after picking a model',
+      autoTeamDesc:
+        'When on, picking any model in a conversation also switches on "Enable agent team collaboration" in the model menu. Turn it off to stop that.',
       modelWriteFailed: 'Write failed: {message}',
     }
 
@@ -895,6 +998,29 @@ html {
 .dsh-settings-resize-restore-all button:disabled {
   opacity: .45;
   cursor: default;
+}
+.dsh-settings-resize-models-footer {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.dsh-settings-resize-autoteam {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 12px 14px;
+  border: .5px solid var(--dsw-alias-border-l2);
+  border-radius: var(--dsw-radius-md, 12px);
+  background: var(--dsw-alias-bg-module-platform, transparent);
+}
+.dsh-settings-resize-autoteam-row {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+}
+.dsh-settings-resize-autoteam-text {
+  flex: 1 1 auto;
+  min-width: 0;
 }
 .dsh-settings-resize-model-badge {
   flex: none;

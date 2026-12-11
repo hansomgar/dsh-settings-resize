@@ -1,0 +1,184 @@
+// Verifies the "auto-enable Agent Teams" behaviour in the Host half.
+//
+// The rule is narrow and easy to get wrong, so the handler is exercised against a fake session
+// rather than asserted from source text alone:
+//   - a root session that commits model/selection gets team/mode {enabled:true}
+//   - a descendant never does (DSH rejects it with TEAM_LEAD_REQUIRED)
+//   - a session that already has Team on gets nothing appended
+//   - with the switch off, nothing is appended at all
+//   - a manual team/mode toggle updates the memory, so the next pick respects it
+//
+// The Host module is ESM with plugin-only imports, so the listener body is lifted out of the
+// source verbatim and run in a VM. That keeps the test honest: it fails if the shipped code
+// changes shape, because the extraction anchors on the real text.
+import fs from 'node:fs'
+import path from 'node:path'
+import vm from 'node:vm'
+import { fileURLToPath } from 'node:url'
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url))
+const root = path.join(__dirname, '..')
+const source = fs.readFileSync(path.join(root, 'lib', 'index.js'), 'utf8')
+
+const results = []
+const check = (label, ok, detail) => {
+  results.push(ok)
+  console.log((ok ? 'PASS  ' : 'FAIL  ') + label + (ok || detail === undefined ? '' : '  [' + detail + ']'))
+}
+
+// --- lift the two helpers and the listener out of the real source -------------------
+function slice(from, to) {
+  const start = source.indexOf(from)
+  if (start < 0) throw new Error('anchor not found: ' + from)
+  const end = source.indexOf(to, start + from.length)
+  if (end < 0) throw new Error('end anchor not found: ' + to)
+  return source.slice(start, end + to.length)
+}
+
+const readAutoEnableTeam = slice('function readAutoEnableTeam(settings) {', '\n}')
+const readTeamEnabled = slice('function readTeamEnabled(session, known) {', '\n}')
+const scanConst = slice('const TEAM_SCAN_EVENTS =', '\n')
+
+// The listener itself: from `return ctx.on('session/event'` to its closing `})`.
+const listenerStart = source.indexOf("return ctx.on('session/event'")
+if (listenerStart < 0) throw new Error('listener anchor not found')
+const listenerEnd = source.indexOf('\n      })', listenerStart)
+if (listenerEnd < 0) throw new Error('listener end not found')
+const listener = source.slice(listenerStart + 'return '.length, listenerEnd + '\n      })'.length)
+
+const harness = `
+  const name = 'dsh-settings-resize'
+  ${scanConst}
+  ${readAutoEnableTeam}
+  ${readTeamEnabled}
+
+  function install(ctx, settings) {
+    const known = new Map()
+    ${listener}
+  }
+`
+
+const sandbox = { console }
+sandbox.globalThis = sandbox
+vm.createContext(sandbox)
+vm.runInContext(`${harness}\n__install = install`, sandbox)
+const install = sandbox.__install
+
+// --- fake session / context --------------------------------------------------------
+function makeSession({ parent, tail = [] }) {
+  const appended = []
+  let seq = tail.reduce((max, e) => Math.max(max, e.seq ?? 0), 0) + 1
+  return {
+    appended,
+    header: parent === undefined ? { id: 'root' } : { id: 'child', parentSession: parent },
+    get seq() {
+      return seq
+    },
+    snapshotEvents: (from, to) => tail.filter((e) => (e.seq ?? 0) >= from && (e.seq ?? 0) < to),
+    append: (type, data) => {
+      const event = { type, data, seq }
+      appended.push(event)
+      seq += 1
+      return event
+    },
+  }
+}
+
+/** Run one scenario and return the captured handler. */
+function scenario({ autoEnable }) {
+  const handlers = []
+  const settings = {
+    describe: () => [{ ns: 'dsh-settings-resize', value: { autoEnableTeam: autoEnable } }],
+  }
+  const ctx = {
+    on: (event, handler) => {
+      if (event === 'session/event') handlers.push(handler)
+      return () => {}
+    },
+    sessions: { flush: async () => true },
+  }
+  install(ctx, settings)
+  return handlers
+}
+
+const fire = (handlers, session, type, data = {}) => {
+  for (const handler of handlers) handler(session, { type, data })
+}
+
+// --- 1. switch on, root session, Team off -> appends --------------------------------
+{
+  const handlers = scenario({ autoEnable: true })
+  const session = makeSession({})
+  fire(handlers, session, 'model/selection', { provider: 'p', model: 'm' })
+  check(
+    'a root session gets team/mode enabled on model selection',
+    session.appended.length === 1 &&
+      session.appended[0].type === 'team/mode' &&
+      session.appended[0].data.enabled === true,
+    JSON.stringify(session.appended),
+  )
+}
+
+// --- 2. switch off -> never appends -------------------------------------------------
+{
+  const handlers = scenario({ autoEnable: false })
+  const session = makeSession({})
+  fire(handlers, session, 'model/selection', { provider: 'p', model: 'm' })
+  check('with the switch off nothing is appended', session.appended.length === 0)
+}
+
+// --- 3. descendant session -> never appends -----------------------------------------
+{
+  const handlers = scenario({ autoEnable: true })
+  const child = makeSession({ parent: 'root' })
+  fire(handlers, child, 'model/selection', { provider: 'p', model: 'm' })
+  check('a descendant session is left alone', child.appended.length === 0)
+}
+
+// --- 4. already enabled in history -> no duplicate -----------------------------------
+{
+  const handlers = scenario({ autoEnable: true })
+  const session = makeSession({ tail: [{ type: 'team/mode', data: { enabled: true }, seq: 1 }] })
+  fire(handlers, session, 'model/selection', { provider: 'p', model: 'm' })
+  check('a session with Team already on gets no duplicate event', session.appended.length === 0)
+}
+
+// --- 5. second pick stays quiet ------------------------------------------------------
+{
+  const handlers = scenario({ autoEnable: true })
+  const session = makeSession({})
+  fire(handlers, session, 'model/selection', { provider: 'p', model: 'm' })
+  fire(handlers, session, 'model/selection', { provider: 'p', model: 'm2' })
+  check(
+    'picking a second model does not append a second time',
+    session.appended.length === 1,
+    JSON.stringify(session.appended),
+  )
+}
+
+// --- 6. a manual off is followed by one re-enable ------------------------------------
+{
+  const handlers = scenario({ autoEnable: true })
+  const session = makeSession({})
+  fire(handlers, session, 'model/selection', { provider: 'p', model: 'm' })
+  const before = session.appended.length
+  fire(handlers, session, 'team/mode', { enabled: false })
+  fire(handlers, session, 'model/selection', { provider: 'p', model: 'm3' })
+  check(
+    'a manual off is followed by one re-enable on the next pick',
+    session.appended.length === before + 1,
+    `${before} -> ${session.appended.length}`,
+  )
+}
+
+// --- 7. the source keeps the shape this test depends on ------------------------------
+check('the Host half listens on session/event', /ctx\.on\('session\/event'/.test(source))
+check('it appends team/mode enabled', /session\.append\('team\/mode', \{ enabled: true \}\)/.test(source))
+check('it skips descendant sessions', /parentSession !== undefined\) return/.test(source))
+
+console.log()
+if (results.every(Boolean)) console.log('ALL AUTO-TEAM CHECKS PASSED')
+else {
+  console.log(results.filter((ok) => !ok).length + ' CHECK(S) FAILED')
+  process.exitCode = 1
+}

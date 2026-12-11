@@ -116,8 +116,8 @@ check(
 // started before the LLM runtime, its `apply` returned early, and the switches saved state that
 // never reached any picker.
 check(
-  'host declares llm and settings as dependencies',
-  JSON.stringify(host.inject ?? []) === '["llm","settings"]',
+  'host declares llm, settings and sessions as dependencies',
+  JSON.stringify(host.inject ?? []) === '["llm","settings","sessions"]',
   JSON.stringify(host.inject ?? null),
 )
 
@@ -130,7 +130,7 @@ const volatileFields = Object.entries(configShape)
   .sort()
 check(
   'every stored field is volatile, so the settings service accepts writes',
-  volatileFields.join(',') === 'disabledModels,disabledProviders,windowMode',
+  volatileFields.join(',') === 'autoEnableTeam,disabledModels,disabledProviders,windowMode',
   volatileFields.join(',') || '(none)',
 )
 
