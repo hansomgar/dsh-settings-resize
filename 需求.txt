@@ -1478,17 +1478,46 @@ export function apply(ctx, config) {
           return
         }
 
-        try {
-          session.append('team/mode', { enabled: true })
-          known.set(session, true)
-          logKeeper('auto-team: appended team/mode enabled')
-          // Durability is the session's own concern; a failure here must not surface as an
-          // unhandled rejection, and the append above still takes effect.
-          Promise.resolve(ctx.sessions.flush(session)).catch(() => {})
-        } catch {
-          // A closed or read-only session simply keeps its current mode.
-          known.delete(session)
+        /*
+         * Append Team mode — but NEVER from inside the dispatch.
+         *
+         * dsh-session's publicationEntry() refuses a re-entrant append:
+         *
+         *     if (entry?.appending) throw new Error(
+         *       "session append cannot reenter while another append is being published")
+         *
+         * and commit() holds `appending = true` for the whole duration of the `session/event`
+         * observers — which is exactly where this callback runs. Appending directly therefore
+         * always throws, and with a guarded catch that looked like "nothing happened".
+         *
+         * `currentBatchPublication` is set while a batch is being published, so it tells us
+         * whether we are inside the dispatch. Outside it we append immediately; inside it the
+         * append is deferred one tick, which is after the finally block clears the flag.
+         */
+        const applyTeam = (label) => {
+          try {
+            session.append('team/mode', { enabled: true })
+            known.set(session, true)
+            logKeeper('auto-team: appended team/mode' + label)
+            // Durability is the session's own concern; a failure here must not surface as an
+            // unhandled rejection, and the append above still takes effect.
+            Promise.resolve(ctx.sessions.flush(session)).catch(() => {})
+            return true
+          } catch (error) {
+            logKeeper('auto-team: append failed' + label + ': ' + String(error?.message ?? error))
+            return false
+          }
         }
+
+        if (session.currentBatchPublication !== undefined) {
+          // Inside the publication: defer so the store is not mid-append.
+          setTimeout(() => {
+            if (!applyTeam(' (deferred)')) known.delete(session)
+          }, 0)
+          return
+        }
+
+        if (!applyTeam('')) known.delete(session)
       })
 
       return () => {

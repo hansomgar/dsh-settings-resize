@@ -65,18 +65,20 @@ const harness = `
   }
 `
 
-const sandbox = { console }
+const sandbox = { console, setTimeout, clearTimeout }
 sandbox.globalThis = sandbox
 vm.createContext(sandbox)
 vm.runInContext(`${harness}\n__install = install`, sandbox)
 const install = sandbox.__install
 
 // --- fake session / context --------------------------------------------------------
-function makeSession({ parent, tail = [] }) {
+function makeSession({ parent, tail = [], publishing = false }) {
   const appended = []
   let seq = tail.reduce((max, e) => Math.max(max, e.seq ?? 0), 0) + 1
   return {
     appended,
+    // Simulates being inside a batch publication, where dsh-session refuses a re-entrant append.
+    currentBatchPublication: publishing ? { type: 'model/selection' } : undefined,
     header: parent === undefined ? { id: 'root' } : { id: 'child', parentSession: parent },
     get seq() {
       return seq
@@ -203,6 +205,26 @@ check(
   /ctx\.on\('session\/disposed'/.test(source) && /known\.delete\(session\)/.test(source),
 )
 check('disposing the plugin clears the memory', /known\.clear\(\)/.test(source))
+
+// --- 7. a re-entrant append is deferred, not attempted inside the dispatch -------------
+{
+  const handlers = scenario({ autoEnable: true })
+  const session = makeSession({ publishing: true })
+  fire(handlers, session, 'model/selection', { provider: 'p', model: 'm' })
+  check(
+    'nothing is appended synchronously while a batch is being published',
+    session.appended.length === 0,
+    JSON.stringify(session.appended),
+  )
+
+  // The deferred call runs on a later tick; wait for it.
+  await new Promise((resolve) => setTimeout(resolve, 10))
+  check(
+    'the deferred append lands once the publication has finished',
+    session.appended.length === 1 && session.appended[0].type === 'team/mode',
+    JSON.stringify(session.appended),
+  )
+}
 
 check('the Host half listens on session/event', /ctx\.on\('session\/event'/.test(source))
 check('the switch is read through the config editor', /function readViaConfigEditor/.test(source))
