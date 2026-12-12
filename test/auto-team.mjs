@@ -239,6 +239,28 @@ check('disposing the plugin clears the memory', /known\.clear\(\)/.test(source))
   )
 }
 
+// --- 8. two selections in one batch still write only one event --------------------
+// The append is deferred, so the first selection has not recorded anything in `known` when the
+// second one is dispatched. Without an in-flight marker both would pass the "already on" check
+// and two identical events would land.
+{
+  const handlers = scenario({ autoEnable: true })
+  const session = makeSession({ publishing: true })
+
+  for (const handler of handlers) {
+    handler(session, { type: 'model/selection', data: { provider: 'p', model: 'a' } })
+    handler(session, { type: 'model/selection', data: { provider: 'p', model: 'b' } })
+  }
+  await new Promise((resolve) => setTimeout(resolve, 20))
+
+  const written = session.appended.filter((e) => e.type === 'team/mode')
+  check(
+    'two selections in one batch write exactly one team/mode',
+    written.length === 1,
+    String(written.length),
+  )
+}
+
 check('the Host half listens on session/event', /ctx\.on\('session\/event'/.test(source))
 check('the switch is read through the config editor', /function readViaConfigEditor/.test(source))
 check('apply receives the loader config', /export function apply\(ctx, config\)/.test(source))
