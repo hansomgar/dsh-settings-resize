@@ -37,6 +37,7 @@ function slice(from, to) {
 
 const readAutoEnableTeam = slice('function readAutoEnableTeam(settings, config, ctx) {', '\n}')
 const readViaConfigEditor = slice('function readViaConfigEditor(ctx) {', '\n}')
+const readTeamViaProjection = slice('function readTeamViaProjection(session) {', '\n}')
 const readTeamEnabled = slice('function readTeamEnabled(session, known) {', '\n}')
 const scanConst = slice('const TEAM_SCAN_EVENTS =', '\n')
 
@@ -57,6 +58,7 @@ const harness = `
   ${scanConst}
   ${readViaConfigEditor}
   ${readAutoEnableTeam}
+  ${readTeamViaProjection}
   ${readTeamEnabled}
 
   function install(ctx, settings, config) {
@@ -84,6 +86,16 @@ function makeSession({ parent, tail = [], publishing = false }) {
       return seq
     },
     snapshotEvents: (from, to) => tail.filter((e) => (e.seq ?? 0) >= from && (e.seq ?? 0) < to),
+    // Projection reader: answers from the same tail so the test exercises the real precedence
+    // (projection first, event scan as fallback).
+    getState: (key) => {
+      if (key !== 'agentTeam') return undefined
+      let enabled
+      for (const e of tail) {
+        if (e.type === 'team/mode' && typeof e.data?.enabled === 'boolean') enabled = e.data.enabled
+      }
+      return enabled === undefined ? undefined : { value: { enabled }, meta: {} }
+    },
     append: (type, data) => {
       const event = { type, data, seq }
       appended.push(event)
