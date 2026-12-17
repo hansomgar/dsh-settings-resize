@@ -774,6 +774,7 @@ html {
     "icon.svg",
     "README.md",
     "README.en.md",
+    "CHANGELOG.md",
     "tools/window-keeper.exe",
     "tools/window-keeper.c",
     "tools/build-keeper.cjs",
