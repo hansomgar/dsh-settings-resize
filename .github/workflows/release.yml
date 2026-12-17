@@ -73,8 +73,7 @@ jobs:
       - name: Verify npm accepts this workflow as a trusted publisher
         uses: mpyw/npm-oidc-check-action@main
         with:
-          package: dsh-settings-resize
-
+          packages: dsh-settings-resize
       # Idempotent: a re-run of the same tag, or a tag whose version was already published by
       # hand, must not fail the job. npm rejects republishing an existing version with 409.
       - name: Check whether this version is already on npm
