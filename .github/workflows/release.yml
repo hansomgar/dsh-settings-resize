@@ -67,6 +67,14 @@ jobs:
             node "$f"
           done
 
+      # Diagnostic: exchanges the OIDC token exactly as `npm publish` does and reports whether
+      # npm accepts this workflow as a trusted publisher for the package. Publishes nothing.
+      # It runs before the real publish so a mismatch is named instead of surfacing as a bare 404.
+      - name: Verify npm accepts this workflow as a trusted publisher
+        uses: mpyw/npm-oidc-check-action@main
+        with:
+          package: dsh-settings-resize
+
       # Idempotent: a re-run of the same tag, or a tag whose version was already published by
       # hand, must not fail the job. npm rejects republishing an existing version with 409.
       - name: Check whether this version is already on npm
