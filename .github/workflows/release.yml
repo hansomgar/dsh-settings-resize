@@ -5,8 +5,12 @@ name: Release
 #   1. npm publish with provenance, authenticated by OIDC trusted publishing (no token, no OTP)
 #   2. a GitHub Release whose notes come from CHANGELOG.md
 #
-# Trusted publishing must be enabled once on npmjs.com (Package → Settings → Trusted publishing)
-# with this repository and the workflow filename below. Until then this job cannot authenticate.
+# Trusted publishing is configured on npmjs.com (Package → Settings → Trusted Publisher) with
+# this repository and the workflow filename below. Until that exists this job cannot authenticate.
+#
+# The job runs on Windows because the plugin ships a native window-keeper.exe and a PowerShell
+# fallback; its tests exercise that .exe, so Linux would fail on a path the plugin cannot be used
+# from. Run steps declare `shell: bash` to keep one portable syntax (the runner ships Git Bash).
 
 on:
   push:
@@ -23,7 +27,7 @@ concurrency:
 
 jobs:
   release:
-    runs-on: ubuntu-latest
+    runs-on: windows-latest
     steps:
       - name: Check out
         uses: actions/checkout@v4
@@ -38,6 +42,7 @@ jobs:
 
       # A tag that disagrees with package.json would publish one version and claim another.
       - name: Verify the tag matches package.json
+        shell: bash
         run: |
           pkg_version="$(node -p "require('./package.json').version")"
           tag_version="${GITHUB_REF_NAME#v}"
@@ -48,6 +53,7 @@ jobs:
           fi
 
       - name: Run the test suite
+        shell: bash
         run: |
           set -e
           shopt -s nullglob
@@ -61,13 +67,11 @@ jobs:
             node "$f"
           done
 
-      # --provenance attaches a signed statement tying the tarball to this commit and workflow.
-      # Authentication comes from the OIDC token above; no NPM_TOKEN secret is involved.
-      #
       # Idempotent: a re-run of the same tag, or a tag whose version was already published by
       # hand, must not fail the job. npm rejects republishing an existing version with 409.
       - name: Check whether this version is already on npm
         id: published
+        shell: bash
         run: |
           version="$(node -p "require('./package.json').version")"
           if npm view "dsh-settings-resize@$version" version >/dev/null 2>&1; then
@@ -77,8 +81,11 @@ jobs:
             echo "already=false" >> "$GITHUB_OUTPUT"
           fi
 
+      # --provenance attaches a signed statement tying the tarball to this commit and workflow.
+      # Authentication comes from the OIDC token above; no NPM_TOKEN secret is involved.
       - name: Publish to npm
         if: steps.published.outputs.already != 'true'
+        shell: bash
         run: npm publish --provenance --access public
 
       # Notes are taken from the CHANGELOG section for this version, so the release text is the
@@ -86,6 +93,7 @@ jobs:
       # subjects.
       - name: Extract release notes from CHANGELOG.md
         id: notes
+        shell: bash
         run: |
           version="${GITHUB_REF_NAME#v}"
           if [ ! -f CHANGELOG.md ]; then
@@ -93,7 +101,6 @@ jobs:
             echo "found=false" >> "$GITHUB_OUTPUT"
             exit 0
           fi
-          # Everything between "## <version>" and the next "## " heading.
           body="$(awk -v v="$version" '
             $0 ~ "^## " v "([[:space:]]|$)" { found = 1; next }
             found && /^## / { exit }
