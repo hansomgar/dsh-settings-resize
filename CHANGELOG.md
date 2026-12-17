@@ -3,7 +3,14 @@
 本文件是 GitHub Release 更新内容的来源：发布时 CI 会提取对应版本标题下的内容作为 Release 说明。
 版本号必须写成 `## x.y.z` 的形式，与 `package.json` 的 `version` 一致。
 
-## 0.2.0
+## 0.2.2
+
+首个由 GitHub Actions 自动发布的版本，内容与 0.2.1 相同。
+
+## 0.2.1
+
+首个发布到 npm 的版本。npm 对首次发布的包名采用暂存（staged publishing）流程，需要维护者用安全密钥确认后才转正，因此 0.2.0 的 GitHub tag 没有对应的 npm 版本。
+
 
 ### 新增
 
