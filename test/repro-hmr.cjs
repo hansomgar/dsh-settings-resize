@@ -14,7 +14,35 @@ const vm = require('node:vm')
 
 const root = path.join(__dirname, '..')
 const source = fs.readFileSync(path.join(root, 'client', 'client.js'), 'utf8')
-const asar = fs.readFileSync('C:/Cinstall/ProgramTools/DSH/resources/app.asar', 'utf8')
+
+// This test drives the REAL LocaleRuntime out of a shipped DSH bundle, so it needs a local DSH
+// installation. CI has none (and the release workflow only needs the package to be sound), so
+// the absence of the bundle skips the test rather than failing it.
+const ASAR_CANDIDATES = [
+  process.env.DSH_ASAR ?? null,
+  'C:/Cinstall/ProgramTools/DSH/resources/app.asar',
+].filter((candidate) => candidate !== null)
+
+function readAsar() {
+  for (const candidate of ASAR_CANDIDATES) {
+    try {
+      if (fs.existsSync(candidate)) return fs.readFileSync(candidate, 'utf8')
+    } catch {
+      // Try the next candidate.
+    }
+  }
+  return null
+}
+
+const asar = readAsar()
+
+if (asar === null) {
+  console.log('SKIP  no DSH bundle found; set DSH_ASAR to point at app.asar')
+  console.log('SKIP  the LocaleRuntime HMR scenarios need the shipped implementation')
+  console.log()
+  console.log('ALL HMR CHECKS SKIPPED')
+  process.exit(0)
+}
 
 // --- extract the real LocaleRuntime from the shipped bundle ------------------------
 // The shipped form varies by release: a transpiled `var LocaleRuntime = class {` in some

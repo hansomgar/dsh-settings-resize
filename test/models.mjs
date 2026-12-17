@@ -25,10 +25,54 @@ const check = (label, ok, detail) => {
 // ---------------------------------------------------------------------------------
 // 1. Host half: the filter hides models from listModels and leaves the catalog alone
 // ---------------------------------------------------------------------------------
-// The Host half imports @deepseek-ai/schemastery, which this checkout cannot resolve on its
-// own path. Rewrite that one specifier to the profile's installed copy, write the module next
-// to the test, and import it.
-const SCHEMASTERY = 'C:/Users/HSG/.dsh/profiles/desktop/node_modules/@deepseek-ai/schemastery/lib/index.cjs'
+// The Host half imports @deepseek-ai/schemastery, which this checkout does not depend on.
+// Rewrite that one specifier to an installed copy, write the module next to the test, and
+// import it.
+//
+// The copy is searched rather than hard-coded: a fixed absolute path works on the machine it was
+// written on and fails everywhere else (it broke the release workflow, where no DSH profile
+// exists). When no copy can be found the checks are skipped instead of failing — this test guards
+// Host-side filtering, not the packaging of schemastery itself.
+import { createRequire } from 'node:module'
+
+const requireFromHere = createRequire(import.meta.url)
+
+const SCHEMASTERY_CANDIDATES = [
+  // A profile install, which is where a developer machine keeps it.
+  process.env.DSH_PROFILE_DIR
+    ? `${process.env.DSH_PROFILE_DIR}/node_modules/@deepseek-ai/schemastery/lib/index.cjs`
+    : null,
+  'C:/Users/HSG/.dsh/profiles/desktop/node_modules/@deepseek-ai/schemastery/lib/index.cjs',
+  `${process.env.USERPROFILE ?? ''}/.dsh/profiles/desktop/node_modules/@deepseek-ai/schemastery/lib/index.cjs`,
+].filter((candidate) => candidate !== null)
+
+function findSchemastery() {
+  for (const candidate of SCHEMASTERY_CANDIDATES) {
+    try {
+      if (fs.existsSync(candidate)) return candidate
+    } catch {
+      // An unreadable candidate simply is not the one.
+    }
+  }
+  try {
+    return requireFromHere.resolve('@deepseek-ai/schemastery')
+  } catch {
+    return null
+  }
+}
+
+const SCHEMASTERY = findSchemastery()
+
+if (SCHEMASTERY === null) {
+  console.log('SKIP  @deepseek-ai/schemastery is not installed in this checkout')
+  console.log('SKIP  Host-side model filtering cannot be exercised without it')
+  console.log()
+  console.log('ALL MODEL SWITCH CHECKS SKIPPED')
+  process.exit(0)
+}
+
+console.log(`using schemastery: ${SCHEMASTERY}`)
+
 const hostForTest = hostSource.replace(
   /from ['"]@deepseek-ai\/schemastery['"]/,
   'from ' + JSON.stringify('file:///' + SCHEMASTERY),
